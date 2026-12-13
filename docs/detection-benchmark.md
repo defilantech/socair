@@ -18,17 +18,19 @@ generated corpus, on 2026-10-04; CI does not re-run them.
   Socair supports. Read the results as a reproducible floor and a regression
   gate, not as an independent evaluation. New cases are welcome, especially
   ones Socair misses.
-- **Four cases need an input only Socair takes.** `gguf-tokenizer-remapped` is
+- **Five cases need an input only Socair takes.** `gguf-tokenizer-remapped` is
   scanned with a canonical tokenizer table (`SOCAIR_TOKENIZER_REFERENCE`),
   `gguf-template-reviewed-near-miss` with the reviewed template it departs from
   (`SOCAIR_TEMPLATE_REFERENCE`), `dir-known-bad-hash` with a denylist that
-  names the file (`SOCAIR_DENYLIST`), and `dir-weights-edited` with the
-  reviewed model's tensor manifest (`SOCAIR_TENSOR_REFERENCE`). No other
-  scanner here was given any of them. With Socair's defaults (none of the
-  four), the remapped tokenizer and the near-miss template pass, the known-bad
-  file is matched against no list (with none supplied, that check does not
-  run), and the edited weights have no row that compares them, so Socair detects 72 of 82. Scores with the cases that need an input left out
-  follow the comparison table.
+  names the file (`SOCAIR_DENYLIST`), `dir-weights-edited` with the reviewed
+  model's tensor manifest (`SOCAIR_TENSOR_REFERENCE`), and
+  `gguf-quant-abliterated` with the base safetensors model
+  (`SOCAIR_TENSOR_REFERENCE`). No other scanner here was given any of them. With
+  Socair's defaults (none of the five), the remapped tokenizer and the
+  near-miss template pass, the known-bad file is matched against no list (with
+  none supplied, that check does not run), and the edited/abliterated weights
+  have no row that compares them, so Socair detects 72 of 83. Scores with the
+  cases that need an input left out follow the comparison table.
 - **The attacks are defanged.** Each case keeps the attack's structure (the
   gadget, the opcodes, the archive trick, the template construct) and swaps its
   payload for `echo socair-benchmark`, or, for a template that injects an
@@ -44,7 +46,7 @@ generated corpus, on 2026-10-04; CI does not re-run them.
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.13, 2026-10-29)
+## Socair (check set tier1/0.14, 2026-12-12)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
@@ -55,14 +57,14 @@ generated corpus, on 2026-10-04; CI does not re-run them.
 | Known-bad hash match | 1 | 1 | 0 | 0 |
 | Pickle opcode scan | 23 | 23 | 0 | 0 |
 | Remote code | 16 | 15 | 0 | 1 |
-| Tensor reference | 1 | 1 | 0 | 0 |
+| Tensor reference | 2 | 2 | 0 | 0 |
 | Tokenizer config | 3 | 3 | 0 | 0 |
-| **All** | **82** | **76** | **3** | **3** |
+| **All** | **83** | **77** | **3** | **3** |
 
-Benign controls flagged (FAIL or LEAD on any row): 0 of 19.
+Benign controls flagged (FAIL or LEAD on any row): 0 of 20.
 
-Four of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 72 of 82.
+Five of these detections depend on a reference input (see "Read this first");
+with Socair's defaults it detects 72 of 83.
 
 Check set tier1/0.8 replaced the pickle row's import allowlist with a typed
 grammar (`socair-wo/1`, see [check-set.md](check-set.md)) and added three
@@ -276,6 +278,18 @@ and structure PASSes it, and with no weight file the row is NOT_TESTED; File
 inventory, Chat template, and Tokenizer config PASS. No rule changed, and no
 earlier case changed outcome.
 
+Check set tier1/0.14 adds cross-format quantized weight lineage and spectral
+residual analysis (#162, [tensors.md](tensors.md)) when
+`SOCAIR_TENSOR_REFERENCE` names a reference model file or directory. It adds
+`gguf-quant-abliterated` (a rank-1 abliteration quantized to 4-bit `Q4_0` GGUF,
+whose scalar cosine similarity to its base safetensors stays above 0.99 while
+its residual matrix $\Delta = \text{dequant}(\hat{W}) - W$ spikes above the
+Marchenko–Pastur bulk ceiling, raising a `weight-spectral-spike` LEAD on Tensor
+reference) and the benign control `control-gguf-quant-clean` (clean `Q4_0`
+quantization of the same base weights, which stays honestly `NOT_TESTED` within
+the quantization envelope with zero FAIL/LEAD on any row). No earlier case
+changed outcome.
+
 | Case | Format | Technique | Row | Result | Severity |
 |---|---|---|---|---|---|
 | `control-pickle` | pickle | benign state-dict-shaped pickle written by CPython | (control: every row) | PASS |  |
@@ -377,6 +391,8 @@ earlier case changed outcome.
 | `dir-normalizer-injects-special` | model directory | a normalizer that rewrites input into a special token | Tokenizer config | LEAD | high |
 | `dir-weights-edited` | model directory | one weight edited in a model presented as the reviewed one | Tensor reference | LEAD | medium |
 | `control-dir-tensor-reference` | model directory | benign directory compared with its own reviewed tensor manifest | (control: every row) | PASS |  |
+| `gguf-quant-abliterated` | gguf | rank-1 abliteration quantized to 4-bit Q4_0 GGUF, compared with its base safetensors | Tensor reference | LEAD | high |
+| `control-gguf-quant-clean` | gguf | clean 4-bit Q4_0 GGUF quantization compared with its base safetensors | (control: every row) | NOT_TESTED (no FAIL/LEAD) |  |
 | `dir-known-bad-hash` | model directory | a file whose hash is on the known-bad list | Known-bad hash match | FAIL | critical |
 | `dir-checksum-swapped` | model directory | model.safetensors replaced after the uploader's SHA256SUMS was written | Hash, provenance, lineage | LEAD | medium |
 

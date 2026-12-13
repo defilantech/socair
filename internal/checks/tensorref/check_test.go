@@ -140,3 +140,74 @@ func TestFindingsAreBounded(t *testing.T) {
 		t.Fatalf("80 differing tensors: %s, %d findings, %s", r.Status, len(r.Findings), r.Notes)
 	}
 }
+
+// TestInspectLineageSpectralSpikeAndBulk verifies that calibrated spectral
+// spikes and bulk divergence become LEADs, while a clean quantized comparison
+// remains honestly NOT_TESTED (never PASS).
+// Falsification: drop the spectral check or return PASS on quantized weights
+// and this fails.
+func TestInspectLineageSpectralSpikeAndBulk(t *testing.T) {
+	sqnrClean := 26.5
+	clean := &tensors.LineageReport{
+		Schema:           tensors.LineageSchema,
+		CrossFormat:      true,
+		Paired:           1,
+		SpectralAnalyzed: 1,
+		Reference:        tensors.Artifact{Name: "base.safetensors", Format: "safetensors"},
+		Entries: []tensors.LineageEntry{{
+			Artifact:       "blk.0.ffn_down.weight",
+			Reference:      "model.layers.0.mlp.down_proj.weight",
+			ArtifactDtype:  "Q4_K",
+			ReferenceDtype: "BF16",
+			Shape:          []int64{512, 512},
+			Cosine:         0.996,
+			RelL2:          0.047,
+			SQNRdB:         &sqnrClean,
+			RefL2Norm:      10.0,
+			Spectral: &tensors.SpectralResult{
+				TopSingularValues:   []float64{0.10, 0.09, 0.09, 0.08},
+				MarchenkoPasturEdge: 0.08,
+				SpikeRatio:          1.25,
+				Top1EnergyShare:     0.015,
+				GapRatio:            1.11,
+			},
+		}},
+	}
+	if r := InspectLineage(clean, nil, "base.safetensors"); r.Status != checks.NotTested || !strings.Contains(r.Notes, "quantization envelope") {
+		t.Fatalf("clean quant lineage: %s %s", r.Status, r.Notes)
+	}
+
+	// Spectral spike (abliteration / merged LoRA through quantization) -> LEAD.
+	spiked := *clean
+	spiked.Entries = []tensors.LineageEntry{clean.Entries[0]}
+	spiked.Entries[0].Spectral = &tensors.SpectralResult{
+		TopSingularValues:   []float64{0.88, 0.84, 0.026, 0.016},
+		MarchenkoPasturEdge: 0.081,
+		SpikeRatio:          10.83,
+		Top1EnergyShare:     0.515,
+		GapRatio:            1.05,
+	}
+	r := InspectLineage(&spiked, nil, "base.safetensors")
+	if r.Status != checks.Lead || patterns(r) != "weight-spectral-spike blk.0.ffn_down.weight" {
+		t.Fatalf("spiked quant lineage: %s findings=%q notes=%s", r.Status, patterns(r), r.Notes)
+	}
+
+	// Bulk divergence (wrong base model / swapped weights) -> LEAD.
+	sqnrBad := 1.2
+	bulk := *clean
+	bulk.Entries = []tensors.LineageEntry{{
+		Artifact:       "blk.0.ffn_down.weight",
+		Reference:      "model.layers.0.mlp.down_proj.weight",
+		ArtifactDtype:  "Q4_K",
+		ReferenceDtype: "BF16",
+		Shape:          []int64{512, 512},
+		Cosine:         0.12,
+		RelL2:          0.87,
+		SQNRdB:         &sqnrBad,
+		RefL2Norm:      10.0,
+	}}
+	r = InspectLineage(&bulk, nil, "base.safetensors")
+	if r.Status != checks.Lead || patterns(r) != "weight-bulk-divergence blk.0.ffn_down.weight" {
+		t.Fatalf("bulk divergence lineage: %s findings=%q notes=%s", r.Status, patterns(r), r.Notes)
+	}
+}

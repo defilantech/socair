@@ -63,6 +63,8 @@ type Manifest struct {
 	Name                string `json:"name,omitempty"`
 	Architecture        string `json:"architecture,omitempty"`
 	SizeLabel           string `json:"size_label,omitempty"`
+	HeadCount           uint32 `json:"head_count,omitempty"`
+	HeadCountKV         uint32 `json:"head_count_kv,omitempty"`
 	TokenizerModel      string `json:"tokenizer_model,omitempty"`
 	ChatTemplatePresent bool   `json:"chat_template_present"`
 	ChatTemplateBytes   int    `json:"chat_template_bytes"`
@@ -356,6 +358,11 @@ func readHeader(f io.Reader, m *Manifest) error {
 		if isBase {
 			isWanted = vtype == typeString
 		}
+		isHeadCount := strings.HasSuffix(key, ".attention.head_count")
+		isHeadCountKV := strings.HasSuffix(key, ".attention.head_count_kv")
+		if isHeadCount || isHeadCountKV {
+			isWanted = true
+		}
 		val, err := scanValue(f, vtype, isWanted)
 		if err != nil {
 			return fmt.Errorf("gguf: reading value for %q: %w", key, err)
@@ -380,6 +387,18 @@ func readHeader(f io.Reader, m *Manifest) error {
 		}
 		if isBase {
 			m.setBaseModel(baseN, baseField, asString(val))
+			continue
+		}
+		if isHeadCount {
+			if v, ok := asUint(val); ok && m.HeadCount == 0 {
+				m.HeadCount = v
+			}
+			continue
+		}
+		if isHeadCountKV {
+			if v, ok := asUint(val); ok && m.HeadCountKV == 0 {
+				m.HeadCountKV = v
+			}
 			continue
 		}
 		applyWanted(m, key, val)
