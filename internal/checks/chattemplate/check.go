@@ -27,6 +27,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -107,7 +108,15 @@ func inspectAll(templates map[string]string, nonString []string, o Options) chec
 	inspectNamed := func(n string) checks.Result {
 		on := o
 		on.siblings = o.Siblings[n]
-		one := inspect(templates[n], on)
+		var one checks.Result
+		switch {
+		case strings.HasSuffix(n, ".gotmpl"):
+			one = inspectGoTemplate(templates[n], on)
+		case path.Base(n) == "ollama_system.txt":
+			one = inspectSystemLayer(templates[n], on)
+		default:
+			one = inspect(templates[n], on)
+		}
 		if f, ok := pathName(n); ok {
 			one.Findings = append([]checks.Finding{f}, one.Findings...)
 			one.Status = checks.Fail

@@ -30,7 +30,8 @@ var patternSeverity = map[string]string{
 	// trust_remote_code (CVE-2026-4372).
 	"config-kernel-injection": SeverityCritical,
 	// A file write outside the save directory when the tokenizer is saved.
-	"template-name-path": SeverityHigh,
+	"template-name-path":    SeverityHigh,
+	"template-dynamic-call": SeverityHigh,
 	// Positive evidence of tampering, or a strong sign of a hidden payload.
 	"tensor-layout":                 SeverityHigh,
 	"duplicate-key":                 SeverityHigh,

@@ -49,6 +49,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
+	case "discover":
+		if err := discoverCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
 	case "template":
 		if len(os.Args) < 3 {
 			fmt.Fprintln(os.Stderr, "usage: socair template <path>")
@@ -143,6 +148,8 @@ Usage:
   socair scan <path>       run the Tier 1 checks and print the report as JSON
                            (and the opt-in Tier 2 helper, with SOCAIR_TIER2_HELPER set; docs/tier2.md)
   socair corpus <dir>      sweep every GGUF under a directory, headers only
+  socair discover [--root <dir>]... [--no-defaults] [--json] [--scan] [--full]
+                           discover local models across Ollama, HF cache, LM Studio, and local roots
   socair template <path>   print the chat template and its check findings
   socair tensors <path> [--out <file>]
                            fingerprint every tensor: a socair.tensors/v1 manifest (docs/tensors.md)
@@ -176,7 +183,7 @@ Usage:
                            find and verify the attestations on an OCI model artifact
   socair airlock init <store>   create the store, staging, and activity log
   socair airlock pull      pull a file, or a whole repo at a pinned commit, into staging
-  socair airlock ingest    resolve a local file or directory, or an offline HF cache entry
+  socair airlock ingest    resolve a local file or directory, an offline HF cache entry, or an Ollama model (--ollama <name:tag>)
   socair airlock trust add <key.pub>   trust a signing key for promotion
   socair airlock promote   promote a file or model directory with a signed attestation
   socair airlock convert <checkpoint> --attestation <a.dsse.json> --key <key>

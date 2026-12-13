@@ -69,6 +69,7 @@ socair airlock pull   --repo <org/name> (--revision <commit> | --sha256 <manifes
                       [--include <glob>]... [--exclude <glob>]...
 socair airlock ingest --local <file or directory> [--scan]
 socair airlock ingest --cache --repo <org/name> [--file <name>] [--revision main] [--scan]
+socair airlock ingest --ollama <name:tag> [--ollama-dir <path>] [--scan]
 socair airlock trust add <key.pub> [--name <issuer>]
 socair airlock trust add --acceptor <key.pub>
 socair airlock promote <artifact or directory> --attestation <attestation.dsse.json>
@@ -170,13 +171,22 @@ Every command also takes `--store <path>`.
   naming the volume, what it needs, and what is free. A file system that
   reports no free space (some network and FUSE mounts) can be waved through
   with `SOCAIR_ROOM_CHECK=off`.
-- `ingest` resolves a local path (a file or a model directory) or an offline
-  Hugging Face cache entry, prints the resolved path, and records it in the
-  log. It does not copy the bytes into staging: a scan or a promotion reads
-  them where they are. Without `--file`, `--cache` resolves the whole
-  snapshot; a branch name resolves through the cache's `refs/`, as the hub
-  cache stores it. With `--scan` it also runs the engine and prints the
-  report, so an ingested artifact fills Sections 2 and 3 like any other.
+- `ingest` resolves a local path (a file or a model directory), an offline
+  Hugging Face cache entry, or an Ollama model (`--ollama <name:tag>`), prints
+  the resolved path, and records it in the log. For `--local` and `--cache`, it
+  does not copy the bytes into staging: a scan or a promotion reads them where
+  they are. Without `--file`, `--cache` resolves the whole snapshot; a branch
+  name resolves through the cache's `refs/`, as the hub cache stores it. For
+  `--ollama`, it reads the manifest from `--ollama-dir` (`SOCAIR_OLLAMA_MODELS`,
+  `OLLAMA_MODELS`, or `~/.ollama/models`), verifies every blob's size and
+  SHA-256 digest while copying (refusing any tampered or missing blob), and
+  stages the model layers (weights, `ollama_template.gotmpl`,
+  `ollama_system.txt`, `ollama_params.json`, `LICENSE`, and any extra layers)
+  into `incoming/<digest>/<name>/` beside a `provenance.json` recording the
+  manifest digest. With `--scan` it also runs the engine and prints the report,
+  so an ingested artifact fills Sections 2 and 3 like any other. Use
+  `socair discover` to inventory local Ollama, Hugging Face cache, LM Studio,
+  and `--root` directories before ingesting.
 - `promote` gates an artifact into the clean store on its attestation. For a
   directory attestation it copies every file, hashing while copying under the
   scan's rules, and renames the tree into `clean/<digest>/<name>/` only when the

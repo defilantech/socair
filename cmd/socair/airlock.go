@@ -126,7 +126,7 @@ func scanHint(staged string) string {
 
 func airlockIngest(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("cache", "file", "local", "repo", "revision", "scan", "store"); err != nil {
+	if err := fs.allow("cache", "file", "local", "ollama", "ollama-dir", "repo", "revision", "scan", "store"); err != nil {
 		return err
 	}
 	s, err := airlock.Open(storeRoot(fs))
@@ -134,7 +134,8 @@ func airlockIngest(args []string) error {
 		return err
 	}
 
-	var resolved, source string
+	var resolved, source, provPath string
+	recorded := false
 	switch {
 	case fs.has("local"):
 		source = "local"
@@ -142,8 +143,15 @@ func airlockIngest(args []string) error {
 	case fs.has("cache"):
 		source = "cache"
 		resolved, err = airlock.ResolveCache(airlock.DefaultCacheDir(), fs.val("repo"), fs.val("revision"), fs.val("file"))
+	case fs.has("ollama"):
+		source = "ollama"
+		_, resolved, err = airlock.IngestOllama(s, fs.val("ollama-dir"), fs.val("ollama"))
+		recorded = true
+		if err == nil {
+			provPath = filepath.Join(filepath.Dir(resolved), airlock.ProvenanceFile)
+		}
 	default:
-		return errors.New("usage: socair airlock ingest --local <file or directory> | --cache --repo <org/name> [--file <name>] [--revision main] [--scan]")
+		return errors.New("usage: socair airlock ingest --local <file or directory> | --cache --repo <org/name> [--file <name>] [--revision main] | --ollama <name:tag> [--ollama-dir <path>] [--scan]")
 	}
 	if err != nil {
 		return err
@@ -153,7 +161,7 @@ func airlockIngest(args []string) error {
 
 	// --scan proves the ingest fills Sections 2 and 3 of the report.
 	if fs.has("scan") {
-		d, err := engine.ScanWith(resolved, engine.ModeFull, engine.Inputs{Feed: feedHook(s.Root)})
+		d, err := engine.ScanWith(resolved, engine.ModeFull, engine.Inputs{Provenance: provPath, Feed: feedHook(s.Root)})
 		if err != nil {
 			return err
 		}
@@ -168,6 +176,9 @@ func airlockIngest(args []string) error {
 		fmt.Println(string(b))
 	} else {
 		fmt.Println(resolved)
+	}
+	if recorded {
+		return nil
 	}
 	return s.Record(ev)
 }
