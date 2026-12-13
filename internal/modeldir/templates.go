@@ -37,7 +37,7 @@ func ChatTemplates(root string, files []File) (templates map[string]string, nonS
 	for _, f := range files {
 		base := path.Base(f.Path)
 		switch {
-		case path.Ext(base) == ".jinja":
+		case path.Ext(base) == ".jinja" || path.Ext(base) == ".gotmpl" || base == "ollama_system.txt":
 			if b, ok := read(f); ok {
 				templates[f.Path] = string(b)
 			}

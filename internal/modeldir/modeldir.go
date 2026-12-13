@@ -131,7 +131,7 @@ func Classify(rel string, adapter bool) string {
 	switch {
 	case ext == ".py":
 		return RoleCode
-	case ext == ".jinja" || base == "chat_template.json":
+	case ext == ".jinja" || ext == ".gotmpl" || base == "chat_template.json" || base == "ollama_system.txt":
 		return RoleTemplate
 	case strings.HasPrefix(base, "adapter_") || (adapter && weightExt[ext]):
 		return RoleAdapter
@@ -141,7 +141,8 @@ func Classify(rel string, adapter bool) string {
 		base == "vocab.json" || base == "vocab.txt" || base == "merges.txt" || base == "special_tokens_map.json" ||
 		base == "added_tokens.json" || strings.HasSuffix(base, ".tiktoken"):
 		return RoleTokenizer
-	case base == "config.json" || strings.HasSuffix(base, "_config.json") || strings.HasSuffix(base, ".index.json"):
+	case base == "config.json" || strings.HasSuffix(base, "_config.json") || strings.HasSuffix(base, ".index.json") ||
+		base == "ollama_params.json" || base == "ollama_manifest.json":
 		return RoleConfig
 	}
 	return RoleOther
