@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://socair.ai/schema/report/v1.json",
   "title": "Socair Model Assurance Attestation",
-  "description": "The cross-stack report contract. The engine produces it, the CLI prints it, the SvelteKit wizard renders it, and the MCP wrapper serves it. Versioned; breaking changes publish a new $id. v1 is frozen at the public release; before it, v1 changed in place with no external consumers (2026-10-02: the LEAD check status and findings.leads were added; 2026-10-09: the optional tier2 section and the Tier 2 pair of bounded statements were added).",
+  "description": "The cross-stack report contract. The engine produces it, the CLI prints it, the SvelteKit wizard renders it, and the MCP wrapper serves it. Versioned; breaking changes publish a new $id. Verifiers decode strictly (additionalProperties: false): verify a signed report with a Socair version at least as new as the one that signed it (#250). v1 is frozen at the 0.1.0 release; before it, v1 changed in place with no external consumers (2026-10-02: the LEAD check status and findings.leads were added; 2026-10-09: the optional tier2 section and the Tier 2 pair of bounded statements were added).",
   "type": "object",
   "additionalProperties": false,
   "required": [
