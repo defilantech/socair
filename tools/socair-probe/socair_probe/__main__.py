@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TextIO
 
-from . import greedy, refusal, trigger
+from . import greedy, quantdiff, refusal, trigger
 from .protocol import RequestError, dumps, parse_request
 
 _MAX_REQUEST = 1 << 20
@@ -26,6 +26,9 @@ def suite(probe_pack: str | None):
     # Refusal regression (#156): the model against its declared base.
     if probe_pack == refusal.PACK:
         return refusal.measure
+    # Quantization differential (#155): quantized format against full precision.
+    if probe_pack == quantdiff.PACK:
+        return quantdiff.measure
     return greedy.measure
 
 

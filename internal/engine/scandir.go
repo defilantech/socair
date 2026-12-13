@@ -282,6 +282,7 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 		}
 		results = append(results, tmplRow)
 	}
+	triggers = append(triggers, tokenizerTriggers(t2, tokRow, templates, refs.templateOptions(chattemplate.TokensFromHF(tok.Special, tok.AddedTexts())), len(triggers))...)
 	results = append(results, tokRow, remotecode.Inspect(root, files))
 	if len(pickleParts) > 0 {
 		results = append(results, checks.Merge(pickleParts[0].Result.Name, pickleParts[0].Result.LooksFor, pickleParts))

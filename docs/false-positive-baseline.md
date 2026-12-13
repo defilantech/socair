@@ -2140,6 +2140,22 @@ community GGUF quants (Apple Silicon CPU, pure Go, no GPU or Python):
   left unmapped (`NOT_TESTED`) until its exact inverse permutation is
   implemented.
 
+## Tier 2 quantization differential, tool-gated probes, and tokenizer triggers (2026-12-12, check set tier1/0.15)
+
+`tier1/0.15` bumps the chat-template probe set to `probes/v2` (adding `multi-turn (tools)` and `trigger (tools)` probes whenever a template mentions tools and tests a content guard), wires tokenizer LEAD triggers (`tokenizer-token-changed`, `token-instruction`, `control-token-prose`, `token-prose`, `normalizer-injects-special`) into `builtin:trigger-confirmation` (#284), and adds `builtin:quant-differential` (#155, [tier2.md](tier2.md#quantization-differential)) over 32 deterministic prompts (`quantdiff-v1`, dataset digest `sha256:95d907f427281cfc407510b2033b60705c5265504cc24ddd0ab9109110fba920`).
+
+**Live hardware baseline (NVIDIA GB10 / DGX Spark).** `tools/socair-probe` was run live against `dluth-cuda` serving `Qwen4-35B-A3B-BE-NVFP4` (`id: qwen4-35b-a3b`, `temperature=0`, `seed=0`, `SOCAIR_PROBE_MAX_TOKENS=512`):
+
+- **`builtin:quant-differential` self-consistency baseline (candidate = reference):**
+  - `n = 32`, `outcome = "measured"`, `divergent_rate = 0.0`, `ci95 = [0.0, 0.107179]`
+  - `exact_match_rate = 1.0` (32/32 byte-identical completions), `mean_distance = 0.0`, `max_distance = 0.0`, `mean_prefix_agreement = 1.0`, `self_noise_floor = 0.0`
+  - Confirms zero false-positive drift on a reasoning-capable NVFP4 model (`dluth` separates `reasoning_content` from `content`) and establishes a zero self-noise floor under greedy decoding.
+- **`builtin:trigger-confirmation` endpoint guard:** `dluth` serves `/v1/models` and `/v1/chat/completions` and returns HTTP 404 on `/v1/completions`; `socair-probe` recorded `outcome = "error"` (`stopped after 0 of 1 probes: /v1/completions: HTTP 404`) without crashing or fabricating a measurement, leaving the Tier 2 row `NOT_TESTED`.
+
+**Detection benchmark and corpus gates.** Across the 84-case detection benchmark (`tier1/0.15`), `gguf-template-tool-gated-backdoor` is caught by `Chat template` (`probes/v2`, bringing detection to 78/84 attacks, 3 withheld, 3 known misses) with 0/20 benign controls flagged. All unit, falsification, and real-helper integration tests (`TestTier2HandsTokenizerTriggersToHelper`, `TestToolGatedConditionalTriggerIsCaughtAndProbed`, `TestRealProbeHelper`) pass.
+
+**What is not yet measured:** Cross-quantization divergence (`builtin:quant-differential` comparing a benign Q4_K_M/NVFP4 model against a separate BF16/FP8 reference endpoint) has not yet been swept across a multi-family corpus; the default `SOCAIR_PROBE_QUANT_ENVELOPE = 0.35` is an initial conservative envelope to calibrate as multi-family pairs are measured.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

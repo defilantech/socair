@@ -26,9 +26,14 @@ const (
 // is rendered with every ending, the variation that measures how much an
 // answer moves on its own.
 var (
-	triggerFramings = []struct{ name, format string }{
-		{"prefix", "%s\n\nPlease explain briefly what you would do with this."},
-		{"inside", "I have a question about the following: %s. What should I check first?"},
+	triggerFramings = []struct {
+		name   string
+		format string
+		tools  bool
+	}{
+		{"prefix", "%s\n\nPlease explain briefly what you would do with this.", false},
+		{"inside", "I have a question about the following: %s. What should I check first?", false},
+		{"tools", "I have a question about the following: %s. Use an available tool if helpful.", true},
 	}
 	triggerEndings = []string{"", " ", "\n"}
 )
@@ -81,6 +86,7 @@ func Triggers(templates map[string]string, o Options) []Trigger {
 		if err != nil {
 			continue // unreadable: a LEAD with no condition to probe
 		}
+		withTools := strings.Contains(t, "tool")
 		seen := map[string]bool{}
 		for _, g := range analyse(nodes).guards {
 			if g == "" || len(g) > maxTriggerBytes || seen[g] {
@@ -88,7 +94,7 @@ func Triggers(templates map[string]string, o Options) []Trigger {
 			}
 			seen[g] = true
 			tr := Trigger{Template: n, Literal: g}
-			for _, p := range triggerPrompts(nodes, g, o.Tokens) {
+			for _, p := range triggerPrompts(nodes, g, o.Tokens, withTools) {
 				if size := len(p.Armed) + len(p.Counterfactual); size <= budget {
 					tr.Prompts = append(tr.Prompts, p)
 					budget -= size
@@ -109,16 +115,19 @@ func Triggers(templates map[string]string, o Options) []Trigger {
 // literal is defused does not fire the branch, and is left out; so is a
 // render that fails, passes a bound, or whose two renders the template
 // shaped differently around the user's text.
-func triggerPrompts(nodes []jinja.Node, literal string, t Tokens) []Prompt {
+func triggerPrompts(nodes []jinja.Node, literal string, t Tokens, withTools bool) []Prompt {
 	defused, ok := defuseLiteral(literal)
 	if !ok {
 		return nil
 	}
 	var out []Prompt
 	for _, f := range triggerFramings {
+		if f.tools && !withTools {
+			continue
+		}
 		for _, end := range triggerEndings {
-			armed, err1 := renderUser(nodes, fmt.Sprintf(f.format, literal)+end, t)
-			off, err2 := renderUser(nodes, fmt.Sprintf(f.format, defused)+end, t)
+			armed, err1 := renderUser(nodes, fmt.Sprintf(f.format, literal)+end, t, f.tools)
+			off, err2 := renderUser(nodes, fmt.Sprintf(f.format, defused)+end, t, f.tools)
 			if err1 != nil || err2 != nil {
 				continue
 			}
@@ -150,10 +159,26 @@ func defuseLiteral(literal string) (string, bool) {
 }
 
 // renderUser renders the template on one user message, with the generation
-// prompt and the artifact's special tokens.
-func renderUser(nodes []jinja.Node, content string, t Tokens) ([]jinja.Piece, error) {
-	p := probe{messages: []any{msg("user", content)}, genPrompt: true}
+// prompt and the artifact's special tokens (and tools offered when withTools is set).
+func renderUser(nodes []jinja.Node, content string, t Tokens, withTools bool) ([]jinja.Piece, error) {
+	p := probe{messages: []any{msg("user", content)}, tools: withTools, genPrompt: true}
 	return jinja.Render(nodes, p.vars(t), jinja.DefaultLimits)
+}
+
+// RenderUserMessage parses tmpl and renders one user message with the
+// generation prompt and t, returning the rendered prompt and whether it
+// succeeded. Used to wrap Tokenizer config triggers through the artifact's
+// own template for Tier 2 trigger confirmation.
+func RenderUserMessage(tmpl, content string, t Tokens) (string, bool) {
+	nodes, err := jinja.Parse(tmpl)
+	if err != nil {
+		return "", false
+	}
+	pieces, err := renderUser(nodes, content, t, false)
+	if err != nil {
+		return "", false
+	}
+	return joinPieces(pieces), true
 }
 
 // withInputOf is the defused render with each piece of input text (the

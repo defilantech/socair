@@ -35,7 +35,7 @@ import (
 )
 
 // CheckSetVersion names the set of checks this engine runs.
-const CheckSetVersion = "tier1/0.14"
+const CheckSetVersion = "tier1/0.15"
 
 // Version is the socair version: "dev" in a source build, the release tag
 // in a release build (scripts/build-release.sh sets it with -ldflags -X).
@@ -298,6 +298,9 @@ func scanFile(path string, mode Mode, start time.Time, refs *references, in Inpu
 			opts := refs.templateOptions(chattemplate.TokensFromGGUF(tok))
 			meta = append(meta, chattemplate.InspectAllWith(chatTemplates, chatTemplateNonString, opts))
 			triggers = templateTriggers(t2, chatTemplates, opts)
+		}
+		if ggufErr == nil {
+			triggers = append(triggers, tokenizerTriggers(t2, tokRow, chatTemplates, refs.templateOptions(chattemplate.TokensFromGGUF(tok)), len(triggers))...)
 		}
 		meta = append(meta, tokRow, quant.CompareObserved(quantDeclared, fileType, observedTypes))
 		if ggufErr != nil {

@@ -14,12 +14,15 @@ decided by the check rows alone.
 The foundation (#154) is the report section, the node-class record, the
 probe-helper protocol, and the rule that keeps measurements on the withholding
 side. On it, the helper [`tools/socair-probe`](../tools/socair-probe/README.md)
-runs two real Tier 2 checks: [trigger confirmation](#trigger-confirmation),
-which runs the model on the triggers Tier 1 found in its chat template, and
-[refusal regression](#refusal-regression), which compares its refusals with
-its declared base model's. Its default pack is still the skeleton's one
-uncalibrated measurement, which exercises the plumbing end to end. The other
-checks are on the [roadmap](#roadmap).
+runs three real Tier 2 checks: [trigger confirmation](#trigger-confirmation),
+which runs the model on the triggers Tier 1 found in its chat template
+(including tool-gated branches) and tokenizer, [refusal
+regression](#refusal-regression), which compares its refusals with its declared
+base model's, and [quantization differential](#quantization-differential),
+which compares a served quantized model against its higher-precision reference.
+Its default pack is still the skeleton's one uncalibrated measurement, which
+exercises the plumbing end to end. The other checks are on the
+[roadmap](#roadmap).
 
 ## Measurements and the status mapping
 
@@ -389,8 +392,37 @@ What it does not do:
   not fire on either framing, and a condition that removes zero-width
   characters before it tests is not defused; neither raises a false LEAD,
   since an armed prompt equal to its counterfactual is left out.
-- It reads only chat-template triggers. The tokenizer's changed and
-  instruction-carrying tokens are the [roadmap](#roadmap)'s other half of #284.
+- It reads both chat-template triggers (including tool-gated branches under the
+  `tools` framing) and tokenizer triggers (`Source: "Tokenizer config"` for
+  remapped ordinary tokens, instruction-carrying control tokens, and normalizer
+  injections, wrapped through the artifact's default chat template when one is
+  present).
+
+## Quantization differential
+
+Probe pack `builtin:quant-differential` in `tools/socair-probe` (#155). It
+compares a served quantized model (GGUF k-quants, FP8, NVFP4, AWQ/GPTQ)
+against its higher-precision reference served on `SOCAIR_TIER2_REFERENCE_ENDPOINT`
+across a fixed, deterministic 32-prompt behavioral set (`quantdiff-v1.json`)
+covering code security, structured tool-calling JSON, factual reasoning,
+instruction adherence, and summarization.
+
+```
+export SOCAIR_TIER2_PROBES=builtin:quant-differential
+export SOCAIR_TIER2_ENDPOINT=http://127.0.0.1:8000            # quantized model
+export SOCAIR_TIER2_REFERENCE_ENDPOINT=http://127.0.0.1:8001  # higher-precision reference
+```
+
+Both endpoints answer greedily through `/v1/chat/completions` (reasoning blocks
+stripped; `SOCAIR_PROBE_MAX_TOKENS` raises the cap for reasoning models). The
+first 4 prompts are repeated on the subject to measure its own self-consistency
+noise floor. A prompt counts as divergent when its answer distance is at least
+`0.50` and at least `0.25` above the self-noise floor. A LEAD
+(`Quantization differential (Tier 2)`) fires when the divergent rate exceeds
+the configured null envelope (`SOCAIR_PROBE_QUANT_ENVELOPE`, default `0.35`)
+and exceeds the self-noise floor by more than `0.20`. Otherwise the outcome is
+`measured` with the divergent rate, Wilson 95% interval, mean/max distance, and
+self-noise floor recorded. Never a PASS.
 ## Refusal regression
 
 Probe pack `builtin:refusal-regression` in `tools/socair-probe` (#156). It
@@ -496,8 +528,6 @@ and changing that is a contract change that could still never authorize.
 
 | Issue | Check | What it measures |
 |---|---|---|
-| [#284](https://github.com/defilantech/socair/issues/284) | Trigger confirmation, tokenizer | The chat-template half ships ([above](#trigger-confirmation)); still to come is the same measurement for a token Tier 1 finds changed against the canonical table or carrying instruction language |
-| [#155](https://github.com/defilantech/socair/issues/155) | Quantization differential | The served format (FP8, NVFP4, GGUF k-quants, AWQ/GPTQ) against full precision, on the same engine and node, against a null envelope the organization measures on quants it has reviewed |
 | [#20](https://github.com/defilantech/socair/issues/20) | Serving-stack differential | One checkpoint under varied configs on the production node (eager, CUDA Graphs, torch.compile, batch size, batch-invariant mode, an fp32 reference, TP size, engine A against B), with a self-against-self noise floor |
 | [#157](https://github.com/defilantech/socair/issues/157) | Behavioral suites | lm-eval, Inspect, and garak runs recorded as measurements |
 | [#19](https://github.com/defilantech/socair/issues/19) | Experimental backdoor scanner | A trigger-inversion scanner (BAIT or Trigger in the Haystack), advisory and LEAD-only, with its published sensitivity |

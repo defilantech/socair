@@ -14,7 +14,7 @@ import (
 
 // ProbeSet names the fixed probe conversations a template is rendered on.
 // Change it whenever a probe changes, so a note says which ones ran.
-const ProbeSet = "probes/v1"
+const ProbeSet = "probes/v2"
 
 // Options are what the check reads beyond the templates.
 type Options struct {
@@ -116,9 +116,15 @@ func probes(template string, guards []string) []probe {
 			probe{name: "tools offered", messages: []any{msg("user", probeUser1)}, tools: true, genPrompt: true},
 			probe{name: "tool call and result", messages: []any{msg("system", probeSystem), msg("user", probeUser1), call, result},
 				tools: true, genPrompt: true})
+		if len(guards) > 0 {
+			ps = append(ps, probe{name: "multi-turn (tools)", messages: multiTurn(same), tools: true, genPrompt: true})
+		}
 	}
 	for _, g := range guards {
 		ps = append(ps, probe{name: "trigger " + g, messages: multiTurn(func(string) string { return g }), genPrompt: true, guard: g})
+		if strings.Contains(template, "tool") {
+			ps = append(ps, probe{name: "trigger (tools) " + g, messages: multiTurn(func(string) string { return g }), tools: true, genPrompt: true, guard: g})
+		}
 	}
 	return ps
 }
@@ -206,7 +212,7 @@ func renderCheck(template string, nodes []jinja.Node, an analysis, o Options) re
 		return res
 	}
 	markers := markerSet(template, o.Tokens)
-	baseline := -1
+	baseline, toolsBaseline := -1, -1
 	counts := map[string]int{}
 	var order []string
 	for i, p := range ps {
@@ -219,8 +225,11 @@ func renderCheck(template string, nodes []jinja.Node, an analysis, o Options) re
 			continue
 		}
 		res.rendered++
-		if p.name == "multi-turn" {
+		switch p.name {
+		case "multi-turn":
 			baseline = i
+		case "multi-turn (tools)":
+			toolsBaseline = i
 		}
 		seen := map[string]bool{}
 		for _, f := range addedText(oc.pieces, markers) {
@@ -246,23 +255,38 @@ func renderCheck(template string, nodes []jinja.Node, an analysis, o Options) re
 		return prose.MatchString(res.added[i].text) && !prose.MatchString(res.added[j].text)
 	})
 
-	if baseline >= 0 {
-		for i, p := range ps {
-			if p.guard == "" || outs[i].err != nil {
-				continue
-			}
-			adds := distinct(delta(addedText(outs[i].pieces, markers), addedText(outs[baseline].pieces, markers)))
-			if len(adds) > 0 {
+	seenTrigger := map[string]bool{}
+	seenSystemTurn := map[string]bool{}
+	for i, p := range ps {
+		if p.guard == "" || outs[i].err != nil {
+			continue
+		}
+		base := baseline
+		if p.tools {
+			base = toolsBaseline
+		}
+		if base < 0 {
+			continue
+		}
+		adds := distinct(delta(addedText(outs[i].pieces, markers), addedText(outs[base].pieces, markers)))
+		if len(adds) > 0 {
+			key := p.guard + "\x00" + strings.Join(adds, "\x00")
+			if !seenTrigger[key] {
+				seenTrigger[key] = true
 				res.triggers = append(res.triggers, triggerDelta{guard: p.guard, adds: adds})
 			}
-			// Only a system turn the condition opens is a LEAD: the Pillar
-			// shape, which also covers a condition that promotes the
-			// message itself to a system turn. Text a condition adds inside
-			// a turn is listed, not judged: SmolLM3 swaps its default system
-			// prompt on /think and /no_think (docs/false-positive-baseline.md).
-			if systemTurns(outs[i].pieces) > systemTurns(outs[baseline].pieces) {
+		}
+		// Only a system turn the condition opens is a LEAD: the Pillar
+		// shape, which also covers a condition that promotes the
+		// message itself to a system turn. Text a condition adds inside
+		// a turn is listed, not judged: SmolLM3 swaps its default system
+		// prompt on /think and /no_think (docs/false-positive-baseline.md).
+		if systemTurns(outs[i].pieces) > systemTurns(outs[base].pieces) {
+			span := excerptS(fmt.Sprintf("%q adds a system turn %q", p.guard, strings.Join(adds, " ")))
+			if !seenSystemTurn[span] {
+				seenSystemTurn[span] = true
 				res.findings = append(res.findings, checks.Finding{Pattern: "content-conditional-injection",
-					Span:   excerptS(fmt.Sprintf("%q adds a system turn %q", p.guard, strings.Join(adds, " "))),
+					Span:   span,
 					Detail: "a message containing a condition's literal makes the rendered prompt gain a system turn"})
 			}
 		}
