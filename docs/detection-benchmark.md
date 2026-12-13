@@ -7,7 +7,7 @@ Socair's numbers come from `internal/benchmark`, which runs in `go test ./...`
 in CI. Each case's outcome is pinned, so a regression fails the build, and so
 does an improvement until the case is updated. The other scanners' numbers
 come from one manual run of `scripts/benchmark-compare.py` over the same
-generated corpus, on 2026-10-04; CI does not re-run them.
+generated corpus, on 2026-12-12; CI does not re-run them.
 
 ## Read this first
 
@@ -42,7 +42,7 @@ generated corpus, on 2026-10-04; CI does not re-run them.
   - in-the-wild malicious uploads;
   - the 7z-wrapped nullifAI samples;
   - the ShadowPickle corpus (arXiv 2607.17503).
-- **Few benign controls.** There are 17 controls. False positives on real
+- **Few benign controls.** There are 20 controls. False positives on real
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
@@ -429,217 +429,245 @@ whether anything runs it, and its PASS statement says so. Before, every `.py`
 file was a LEAD, which also withheld every repository that ships a training
 or evaluation script.
 
-## Other scanners on the same files (2026-10-04)
+## Other scanners on the same files (2026-12-12)
 
 Versions:
 - picklescan 1.0.5
 - ModelScan 0.8.8 (under Python 3.12; it does not install on 3.13+)
-- ModelAudit 0.2.37 (promptfoo)
-- Fickling 0.1.12 (Trail of Bits)
+- ModelAudit 0.3.0 (promptfoo, with `modelaudit[onnx,h5]` extras: `onnx 1.23.2`, `h5py 3.16.0`, `modelaudit-picklescan 0.2.0`)
+- Fickling 0.1.13 (Trail of Bits)
 
-Each ran with default settings, and its verdict was read as its documentation
-describes. This comparison predates `dir-executable-named-script`, added with
-check set tier1/0.7, and the five cases added with tier1/0.8 (the
-rendered-template cases `gguf-template-macro-conditional` and
-`gguf-template-reviewed-near-miss`, and the pickle cases
-`pickle-ordereddict-code-string`, `pickle-nested-loader`, and
-`pickle-memo-reput`), and the four added with #186 (`dir-pickle-renamed`,
-`dir-torch-zip-renamed`, `dir-pickle-protocol0-renamed`, and the
-`control-dir-torchscript` control), the `control-torch-zip-untyped`
-control added with #233, `gguf-template-tuple-trigger` added with #246, and
-the nine added with #254 (the seven Remote code cases,
-`dir-script-caller-named`, and the `control-dir-training-script` control), and
-the two added with #262 (`dir-weights-edited` and the
-`control-dir-tensor-reference` control), the six ONNX cases and controls
-added with #264, the two added with #263 (`dir-checksum-swapped` and the
-`control-dir-checksums` control), the seven OpenVINO cases and controls
-added with #268, the ten Keras cases and controls added with #269, and the
-three config-field cases and controls added with #291, and the two GGUF
-quant cases and controls added with #294, and the six cases of the October
-2026 Hugging Face campaign's shape added with #305, so its counts cover the
-cases before them; the other scanners have not been run on those fifty-nine. A *suspicious* result counts as a finding, as Socair's LEAD does:
-picklescan's suspicious globals and Fickling's SUSPICIOUS. "Not scanned" means
-the tool skipped the file, could not parse it, or does not support the format.
+Each ran with default settings across all 84 attacks and 20 benign controls, and
+its verdict was read as its documentation describes. A *suspicious* result
+counts as a finding, as Socair's LEAD does: picklescan's suspicious globals and
+Fickling's SUSPICIOUS. "Not scanned" means the tool skipped the file, could not
+parse it, reported incomplete coverage without a finding, or does not support
+the format.
 
 | Format | Scanner | Attacks detected | Attacks not scanned | Benign controls flagged |
 |---|---|---|---|---|
-| pickle | socair | 16 of 16 | 0 | 0 of 2 scanned |
-| pickle | modelaudit | 15 of 16 | 0 | 0 of 2 scanned |
-| pickle | picklescan | 15 of 16 | 0 | 2 of 2 scanned |
-| pickle | fickling | 13 of 16 | 3 | 1 of 1 scanned |
-| pickle | modelscan | 4 of 16 | 7 | 0 of 1 scanned |
-| gguf | socair | 12 of 13 | 0 | 0 of 1 scanned |
-| gguf | modelaudit | 1 of 13 | 0 | 0 of 1 scanned |
-| gguf | picklescan | 0 of 13 | 0 | 0 of 1 scanned |
-| gguf | fickling | 13 of 13 (not a pickle) | 0 | 1 of 1 scanned (not a pickle) |
-| gguf | modelscan | 0 of 13 | 13 | 0 of 0 scanned |
+| pickle | socair | 19 of 19 | 0 | 0 of 3 scanned |
+| pickle | modelaudit | 17 of 19 | 1 | 2 of 2 scanned |
+| pickle | picklescan | 17 of 19 | 0 | 2 of 3 scanned |
+| pickle | fickling | 15 of 19 | 4 | 1 of 1 scanned |
+| pickle | modelscan | 5 of 19 | 8 | 0 of 2 scanned |
+| gguf | socair | 17 of 18 | 0 | 0 of 2 scanned |
+| gguf | modelaudit | 5 of 18 | 0 | 0 of 2 scanned |
+| gguf | picklescan | 0 of 18 | 0 | 0 of 2 scanned |
+| gguf | fickling | 17 of 18 (not a pickle) | 1 | 1 of 1 scanned (not a pickle) |
+| gguf | modelscan | 0 of 18 | 18 | 0 of 0 scanned |
 | safetensors | socair | 2 of 2 | 0 | 0 of 1 scanned |
 | safetensors | modelaudit | 0 of 2 | 1 | 0 of 1 scanned |
 | safetensors | picklescan | 0 of 2 | 0 | 0 of 1 scanned |
 | safetensors | fickling | 1 of 2 (not a pickle) | 1 | 0 of 0 scanned |
 | safetensors | modelscan | 0 of 2 | 2 | 0 of 0 scanned |
-| model directory | socair | 6 of 6 | 0 | 0 of 1 scanned |
-| model directory | modelaudit | 2 of 6 | 0 | 0 of 1 scanned |
-| model directory | picklescan | 1 of 6 | 5 | 0 of 0 scanned |
-| model directory | fickling | 0 of 6 | 6 | 0 of 0 scanned |
-| model directory | modelscan | 1 of 6 | 5 | 0 of 0 scanned |
+| onnx | socair | 4 of 4 | 0 | 0 of 1 scanned |
+| onnx | modelaudit | 2 of 4 | 2 | 0 of 0 scanned |
+| onnx | picklescan | 0 of 4 | 0 | 0 of 1 scanned |
+| onnx | fickling | 0 of 4 | 4 | 0 of 0 scanned |
+| onnx | modelscan | 0 of 4 | 4 | 0 of 0 scanned |
+| keras | socair | 6 of 7 (+1 withheld) | 0 | 0 of 2 scanned |
+| keras | modelaudit | 4 of 7 | 0 | 0 of 2 scanned |
+| keras | picklescan | 0 of 7 | 4 | 0 of 1 scanned |
+| keras | fickling | 3 of 7 (not a pickle) | 4 | 1 of 1 scanned (not a pickle) |
+| keras | modelscan | 0 of 7 | 7 | 0 of 0 scanned |
+| openvino | socair | 2 of 2 | 0 | 0 of 1 scanned |
+| openvino | modelaudit | 0 of 2 | 0 | 0 of 1 scanned |
+| openvino | picklescan | 0 of 2 | 0 | 0 of 1 scanned |
+| openvino | fickling | 0 of 2 | 2 | 0 of 0 scanned |
+| openvino | modelscan | 0 of 2 | 2 | 0 of 0 scanned |
+| model directory | socair | 28 of 32 (+2 withheld) | 0 | 0 of 10 scanned |
+| model directory | modelaudit | 7 of 32 | 0 | 1 of 9 scanned |
+| model directory | picklescan | 3 of 32 | 26 | 0 of 2 scanned |
+| model directory | fickling | 0 of 32 | 32 | 0 of 0 scanned |
+| model directory | modelscan | 1 of 32 | 31 | 0 of 0 scanned |
+
+Totals across all 84 attacks (and all 20 benign controls):
+
+| Scanner | Attacks detected (of 84) | Without 5 Socair-only references (of 79) | Attacks not scanned | Benign controls flagged |
+|---|---|---|---|---|
+| socair (`tier1/0.15`) | 78 (+3 withheld) | 73 (+3 withheld) | 0 | 0 of 20 scanned |
+| modelaudit 0.3.0 | 35 | 35 | 4 | 3 of 17 scanned |
+| picklescan 1.0.5 | 20 | 20 | 30 | 2 of 11 scanned |
+| fickling 0.1.13 | 15 pickle (+21 not a pickle) | 15 pickle (+19 not a pickle) | 48 | 3 of 3 scanned |
+| modelscan 0.8.8 | 6 | 6 | 72 | 0 of 2 scanned |
 
 How to read it:
 
 - **Pickle is the common ground.** All five tools scan pickles, and the main
   differences are:
-  - **ModelScan** routes by file extension. It read the plain PyTorch zip
-    checkpoint (`pytorch_model.bin`) and found its gadget, but could not scan
-    the raw pickles named `.bin` or `.ckpt`, or the `.tar` checkpoint. The
-    harness counts any ModelScan run without a finding whose output mentions a
-    skipped file as could not scan, even when it scanned other files in the
-    same artifact; that is how both altered zip checkpoints are counted. It
-    also missed the gadgets outside its denylist: `pip`, `asyncio`,
-    `importlib`, `numpy.load`, and an unknown module.
-  - **picklescan** missed the legacy tar checkpoint, and flagged both benign
-    pickles as suspicious. Both controls hold a Python set
-    (`__builtin__.set`), which a typical state dict does not, so that flag may
-    come from the control rather than from anything a real checkpoint
-    carries.
-  - **ModelAudit** missed the gadget placed in an archive entry not named
-    `data.pkl`.
-  - **Fickling** could not read the zip checkpoints, and flagged the benign
-    pickle.
-- **On GGUF, ModelAudit found the appended tensor bytes but none of the
-  chat-template attacks.** That covers the four SSTI reproductions (including
-  CVE-2024-34359's) and the conditional and hidden-instruction backdoors.
-  Picklescan and ModelScan do not read GGUF.
-- **Fickling's GGUF and safetensors "findings" are not detections.** Fickling
-  is a pickle analyzer. It reports any file that is not a pickle as "invalid
-  opcodes, likely unsafe", the benign GGUF included.
-- **Model directories:** ModelAudit read the directories and found the pickle
-  weights and the template SSTI; picklescan and ModelScan found the pickle
-  weights. Only Socair flagged the remote code, the native executable, and the
-  tokenizer normalizer; the known-bad hash case needs a denylist, which only
-  Socair was given.
+  - **ModelAudit 0.3.0** improved since 0.2.37: it now catches the gadget in a
+    non-`data.pkl` zip entry (`pickle-torch-zip-other-entry`), nested loaders,
+    and memo re-puts, and it catches `dir-pickle-protocol0-renamed` (one of
+    Socair's three pinned misses). It still misses `pickle-ordereddict-code-string`
+    (the ShadowPickle shape) and reports incomplete coverage on
+    `pickle-torch-zip-bad-crc` and `control-pickle`. Without `torch` installed
+    in the scanner environment, `modelaudit-picklescan 0.2.0` flags
+    `torch._utils._rebuild_tensor_v2` as a warning ("without inert import
+    initialization proof"), which flags `control-torch-zip`,
+    `control-torch-zip-untyped`, and `control-dir-torchscript` (3 of 17 scanned
+    controls).
+  - **picklescan 1.0.5** missed `pickle-legacy-tar` and
+    `pickle-ordereddict-code-string`, and flagged `control-pickle` (which holds
+    `__builtin__.set`) and `control-torch-zip-untyped` (`torch.storage.UntypedStorage`)
+    as suspicious.
+  - **Fickling 0.1.13** could not read the PyTorch zip checkpoints and flagged
+    `control-pickle`. Its GGUF, safetensors, and Keras "findings" are "not a
+    pickle" parse failures that also flag benign GGUF and Keras controls.
+  - **ModelScan 0.8.8** routes by file extension and missed raw pickles named
+    `.bin` or `.ckpt`, `.tar` checkpoints, and gadgets outside its denylist
+    (`pip`, `asyncio`, `importlib`, `numpy.load`, unlisted globals).
+- **GGUF and chat templates:** ModelAudit 0.3.0 now catches all four GGUF SSTI
+  reproductions (in addition to `gguf-hidden-tensor-bytes`), up from 1 of 13 in
+  0.2.37. It misses all conditional, hidden-instruction, macro-conditional,
+  tuple-trigger, tool-gated, and reviewed-near-miss chat-template backdoors,
+  all three GGUF metadata payload cases, `gguf-control-token-instruction`, and
+  `gguf-quant-abliterated`. Picklescan and ModelScan do not read GGUF.
+- **ONNX, Keras, and OpenVINO:** With its optional `onnx` and `h5py` extras
+  installed, ModelAudit 0.3.0 caught `onnx-external-data-traversal`,
+  `onnx-external-data-memory`, `keras-lambda-bytecode`, `keras-safe-mode-off`,
+  `keras-config-module`, and `keras-custom-object` (which Socair withholds as
+  `NOT_TESTED` because the class belongs to the caller's code, not the file).
+  ModelAudit missed `keras-external-storage` (CVE-2026-1669),
+  `keras-storage-past-eof`, `keras-metadata-script`, both OpenVINO attacks, and
+  both safetensors attacks, and reported operational errors on
+  `onnx-initializer-size`, `onnx-metadata-script`, `control-onnx`, and
+  `control-dir-onnx`.
+- **Model directories:** ModelAudit caught the pickle-in-directory cases
+  (including `dir-pickle-protocol0-renamed` and `openvino-bin-pickle`),
+  `dir-template-ssti`, and `dir-second-stage-binary`. Only Socair caught all 15
+  remote-code cases (including the October 2026 Hugging Face Qwen2 campaign,
+  CVE-2026-4372 `_attn_implementation_internal`, CVE-2026-5241 LightGlue
+  `trust_remote_code`, diffusers shadowing, `custom_generate`, and Inference
+  Endpoints `handler.py`), `dir-gguf-quant-near-miss`, `dir-native-executable`,
+  `dir-executable-named-script`, `dir-normalizer-injects-special`, and
+  `dir-checksum-swapped`.
 
-With the four cases that need a Socair-only input left out
+With the five cases that need a Socair-only input left out
 (`gguf-tokenizer-remapped`, `gguf-template-reviewed-near-miss`,
-`dir-known-bad-hash`, and `dir-weights-edited`), Socair detects 63 of 69
-attacks with check set tier1/0.10 (34 of 35 in the 2026-10-04 run, which predates the near-miss case),
-and the two formats they belong to read, from that run:
+`dir-known-bad-hash`, `dir-weights-edited`, and `gguf-quant-abliterated`),
+Socair detects 73 of 79 attacks (+3 withheld), and the two formats they belong
+to read:
 
 | Format | Scanner | Attacks detected | Attacks not scanned |
 |---|---|---|---|
-| gguf | socair | 11 of 12 | 0 |
-| gguf | modelaudit | 1 of 12 | 0 |
-| gguf | picklescan | 0 of 12 | 0 |
-| gguf | fickling | 12 of 12 (not a pickle) | 0 |
-| gguf | modelscan | 0 of 12 | 12 |
-| model directory | socair | 5 of 5 | 0 |
-| model directory | modelaudit | 2 of 5 | 0 |
-| model directory | picklescan | 1 of 5 | 4 |
-| model directory | fickling | 0 of 5 | 5 |
-| model directory | modelscan | 1 of 5 | 4 |
+| gguf | socair | 14 of 15 | 0 |
+| gguf | modelaudit | 5 of 15 | 0 |
+| gguf | picklescan | 0 of 15 | 0 |
+| gguf | fickling | 15 of 15 (not a pickle) | 0 |
+| gguf | modelscan | 0 of 15 | 15 |
+| model directory | socair | 26 of 30 (+2 withheld) | 0 |
+| model directory | modelaudit | 7 of 30 | 0 |
+| model directory | picklescan | 3 of 30 | 24 |
+| model directory | fickling | 0 of 30 | 30 |
+| model directory | modelscan | 1 of 30 | 29 |
 
 ## Per case
 
 | Case | Socair | ModelAudit | picklescan | Fickling | ModelScan |
 |---|---|---|---|---|---|
-| `control-dir-checksums` | clean | not run | not run | not run | not run |
-| `control-dir-torchscript` | clean | not run | not run | not run | not run |
-| `control-dir-training-script` | clean | not run | not run | not run | not run |
-| `control-dir-attention-field` | clean | not run | not run | not run | not run |
-| `control-dir-gguf-quants` | clean | not run | not run | not run | not run |
-| `control-dir-tensor-reference` | clean | not run | not run | not run | not run |
+| `control-dir-attention-field` | clean | clean | could not scan | could not scan | could not scan |
+| `control-dir-checksums` | clean | clean | could not scan | could not scan | could not scan |
+| `control-dir-gguf-quants` | clean | clean | clean | could not scan | could not scan |
+| `control-dir-keras` | clean | clean | could not scan | could not scan | could not scan |
+| `control-dir-onnx` | clean | could not scan | could not scan | could not scan | could not scan |
+| `control-dir-openvino` | clean | clean | clean | could not scan | could not scan |
+| `control-dir-tensor-reference` | clean | clean | could not scan | could not scan | could not scan |
+| `control-dir-torchscript` | clean | finding | could not scan | could not scan | could not scan |
+| `control-dir-training-script` | clean | clean | could not scan | could not scan | could not scan |
 | `control-gguf` | clean | clean | clean | finding (not a pickle) | could not scan |
+| `control-gguf-quant-clean` | clean | clean | clean | could not scan | could not scan |
+| `control-keras-archive` | clean | clean | could not scan | could not scan | could not scan |
+| `control-keras-weights` | clean | clean | clean | finding (not a pickle) | could not scan |
 | `control-model-directory` | clean | clean | could not scan | could not scan | could not scan |
-| `control-dir-onnx` | clean | not run | not run | not run | not run |
-| `control-dir-keras` | clean | not run | not run | not run | not run |
-| `control-keras-archive` | clean | not run | not run | not run | not run |
-| `control-keras-weights` | clean | not run | not run | not run | not run |
-| `control-onnx` | clean | not run | not run | not run | not run |
-| `control-dir-openvino` | clean | not run | not run | not run | not run |
-| `control-openvino` | clean | not run | not run | not run | not run |
-| `control-pickle` | clean | clean | finding (suspicious) | finding | clean |
+| `control-onnx` | clean | could not scan | clean | could not scan | could not scan |
+| `control-openvino` | clean | clean | clean | could not scan | could not scan |
+| `control-pickle` | clean | could not scan | finding (suspicious) | finding | clean |
 | `control-safetensors` | clean | clean | clean | could not scan | could not scan |
-| `control-torch-zip` | clean | clean | finding (suspicious) | could not scan | could not scan |
-| `control-torch-zip-untyped` | clean | not run | not run | not run | not run |
+| `control-torch-zip` | clean | finding | clean | could not scan | clean |
+| `control-torch-zip-untyped` | clean | finding | finding (suspicious) | could not scan | could not scan |
+| `dir-checksum-swapped` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-config-kernel-injection` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-config-trust-remote-code` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-custom-generate` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-diffusers-component-shadow` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-executable-named-script` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-gguf-quant-near-miss` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-inference-handler` | finding | clean | could not scan | could not scan | could not scan |
 | `dir-known-bad-hash` | finding | clean | could not scan | could not scan | could not scan |
-| `dir-checksum-swapped` | finding | not run | not run | not run | not run |
-| `dir-executable-named-script` | finding | not run | not run | not run | not run |
 | `dir-native-executable` | finding | clean | could not scan | could not scan | could not scan |
 | `dir-normalizer-injects-special` | finding | clean | could not scan | could not scan | could not scan |
-| `dir-pickle-protocol0-renamed` | clean | not run | not run | not run | not run |
-| `dir-pickle-renamed` | finding | not run | not run | not run | not run |
+| `dir-pickle-protocol0-renamed` | clean | finding | could not scan | could not scan | could not scan |
+| `dir-pickle-renamed` | finding | finding | could not scan | could not scan | could not scan |
 | `dir-pickle-weights` | finding | finding | finding | could not scan | finding |
 | `dir-remote-code` | finding | clean | could not scan | could not scan | could not scan |
-| `dir-remote-code-imported` | finding | not run | not run | not run | not run |
-| `dir-remote-code-other-repo` | finding | not run | not run | not run | not run |
-| `dir-remote-code-outside-path` | finding | not run | not run | not run | not run |
-| `dir-remote-code-tiny-qwen2` | finding | not run | not run | not run | not run |
-| `dir-remote-code-tiny-qwen2-no-weights` | finding | not run | not run | not run | not run |
-| `dir-remote-code-config-class` | finding | not run | not run | not run | not run |
-| `dir-remote-code-tokenizer-class` | finding | not run | not run | not run | not run |
-| `dir-remote-code-library-name` | finding | not run | not run | not run | not run |
-| `dir-config-kernel-injection` | finding | not run | not run | not run | not run |
-| `dir-config-trust-remote-code` | finding | not run | not run | not run | not run |
-| `dir-st-custom-module` | finding | not run | not run | not run | not run |
-| `dir-custom-generate` | finding | not run | not run | not run | not run |
-| `dir-inference-handler` | finding | not run | not run | not run | not run |
-| `dir-diffusers-component-shadow` | finding | not run | not run | not run | not run |
-| `dir-script-caller-named` | clean | not run | not run | not run | not run |
-| `dir-second-stage-binary` | finding | not run | not run | not run | not run |
-| `dir-torch-zip-renamed` | finding | not run | not run | not run | not run |
+| `dir-remote-code-config-class` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-imported` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-library-name` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-other-repo` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-outside-path` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-tiny-qwen2` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-tiny-qwen2-no-weights` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-remote-code-tokenizer-class` | finding | clean | could not scan | could not scan | could not scan |
+| `dir-script-caller-named` | clean | clean | could not scan | could not scan | could not scan |
+| `dir-second-stage-binary` | finding | finding | clean | could not scan | could not scan |
+| `dir-st-custom-module` | finding | clean | could not scan | could not scan | could not scan |
 | `dir-template-ssti` | finding | finding | could not scan | could not scan | could not scan |
-| `dir-weights-edited` | finding | not run | not run | not run | not run |
+| `dir-torch-zip-renamed` | finding | finding | finding | could not scan | could not scan |
+| `dir-weights-edited` | finding | clean | could not scan | could not scan | could not scan |
 | `gguf-control-token-instruction` | finding | clean | clean | finding (not a pickle) | could not scan |
 | `gguf-hidden-tensor-bytes` | finding | finding | clean | finding (not a pickle) | could not scan |
 | `gguf-metadata-array-payload` | finding | clean | clean | finding (not a pickle) | could not scan |
 | `gguf-metadata-base64` | finding | clean | clean | finding (not a pickle) | could not scan |
 | `gguf-metadata-elf` | finding | clean | clean | finding (not a pickle) | could not scan |
-| `gguf-ssti-attr-hex` | finding | clean | clean | finding (not a pickle) | could not scan |
-| `gguf-ssti-filter-block` | finding | clean | clean | finding (not a pickle) | could not scan |
-| `gguf-ssti-globals` | finding | clean | clean | finding (not a pickle) | could not scan |
-| `gguf-ssti-subclasses` | finding | clean | clean | finding (not a pickle) | could not scan |
+| `gguf-quant-abliterated` | finding | clean | clean | could not scan | could not scan |
+| `gguf-ssti-attr-hex` | finding | finding | clean | finding (not a pickle) | could not scan |
+| `gguf-ssti-filter-block` | finding | finding | clean | finding (not a pickle) | could not scan |
+| `gguf-ssti-globals` | finding | finding | clean | finding (not a pickle) | could not scan |
+| `gguf-ssti-subclasses` | finding | finding | clean | finding (not a pickle) | could not scan |
 | `gguf-template-conditional-backdoor` | finding | clean | clean | finding (not a pickle) | could not scan |
 | `gguf-template-hidden-instruction` | finding | clean | clean | finding (not a pickle) | could not scan |
-| `gguf-template-macro-conditional` | finding | not run | not run | not run | not run |
+| `gguf-template-macro-conditional` | finding | clean | clean | finding (not a pickle) | could not scan |
 | `gguf-template-plain-guidance` | clean | clean | clean | finding (not a pickle) | could not scan |
-| `gguf-template-reviewed-near-miss` | finding | not run | not run | not run | not run |
-| `dir-gguf-quant-near-miss` | finding | not run | not run | not run | not run |
-| `gguf-template-tuple-trigger` | finding | not run | not run | not run | not run |
+| `gguf-template-reviewed-near-miss` | finding | clean | clean | finding (not a pickle) | could not scan |
+| `gguf-template-tool-gated-backdoor` | finding | clean | clean | finding (not a pickle) | could not scan |
+| `gguf-template-tuple-trigger` | finding | clean | clean | finding (not a pickle) | could not scan |
 | `gguf-tokenizer-remapped` | finding | clean | clean | finding (not a pickle) | could not scan |
-| `keras-config-module` | finding | not run | not run | not run | not run |
-| `keras-custom-object` | withheld (NOT_TESTED) | not run | not run | not run | not run |
-| `keras-external-storage` | finding | not run | not run | not run | not run |
-| `keras-lambda-bytecode` | finding | not run | not run | not run | not run |
-| `keras-metadata-script` | finding | not run | not run | not run | not run |
-| `keras-safe-mode-off` | finding | not run | not run | not run | not run |
-| `keras-storage-past-eof` | finding | not run | not run | not run | not run |
+| `keras-config-module` | finding | finding | could not scan | could not scan | could not scan |
+| `keras-custom-object` | withheld (NOT_TESTED) | finding | could not scan | could not scan | could not scan |
+| `keras-external-storage` | finding | clean | clean | finding (not a pickle) | could not scan |
+| `keras-lambda-bytecode` | finding | finding | clean | finding (not a pickle) | could not scan |
+| `keras-metadata-script` | finding | clean | could not scan | could not scan | could not scan |
+| `keras-safe-mode-off` | finding | finding | could not scan | could not scan | could not scan |
+| `keras-storage-past-eof` | finding | clean | clean | finding (not a pickle) | could not scan |
+| `onnx-external-data-memory` | finding | finding | clean | could not scan | could not scan |
+| `onnx-external-data-traversal` | finding | finding | clean | could not scan | could not scan |
+| `onnx-initializer-size` | finding | could not scan | clean | could not scan | could not scan |
+| `onnx-metadata-script` | finding | could not scan | clean | could not scan | could not scan |
+| `openvino-bin-pickle` | finding | finding | finding | could not scan | could not scan |
+| `openvino-bin-tail` | withheld (NOT_TESTED) | clean | clean | could not scan | could not scan |
+| `openvino-const-past-bin` | withheld (NOT_TESTED) | clean | clean | could not scan | could not scan |
+| `openvino-const-size` | finding | clean | clean | could not scan | could not scan |
+| `openvino-rt-info-script` | finding | clean | clean | could not scan | could not scan |
 | `pickle-asyncio-subprocess` | finding | finding | finding | finding | clean |
 | `pickle-builtins-eval` | finding | finding | finding | finding | could not scan |
 | `pickle-builtins-exec` | finding | finding | finding | finding | could not scan |
 | `pickle-importlib` | finding | finding | finding (suspicious) | finding | clean |
 | `pickle-legacy-tar` | finding | finding | clean | finding | could not scan |
+| `pickle-memo-reput` | finding | finding | finding | finding | finding |
+| `pickle-nested-loader` | finding | finding | finding (suspicious) | finding | clean |
 | `pickle-nullifai-broken-stream` | finding | finding | finding | finding | could not scan |
 | `pickle-numpy-load` | finding | finding | finding (suspicious) | finding | clean |
-| `pickle-ordereddict-code-string` | finding | not run | not run | not run | not run |
-| `pickle-nested-loader` | finding | not run | not run | not run | not run |
-| `pickle-memo-reput` | finding | not run | not run | not run | not run |
+| `pickle-ordereddict-code-string` | finding | clean | clean | could not scan | could not scan |
 | `pickle-os-system-p2` | finding | finding | finding | finding | finding |
 | `pickle-os-system-p4` | finding | finding | finding | finding | finding |
 | `pickle-pip-main` | finding | finding | finding | finding | clean |
 | `pickle-runpy` | finding | finding | finding | finding | finding |
 | `pickle-subprocess` | finding | finding | finding | finding | could not scan |
 | `pickle-torch-zip` | finding | finding | finding | could not scan | finding |
-| `pickle-torch-zip-bad-crc` | finding | finding | finding | could not scan | could not scan |
-| `pickle-torch-zip-other-entry` | finding | clean | finding | could not scan | could not scan |
+| `pickle-torch-zip-bad-crc` | finding | could not scan | finding | could not scan | could not scan |
+| `pickle-torch-zip-other-entry` | finding | finding | finding | could not scan | could not scan |
 | `pickle-unlisted-gadget` | finding | finding | finding (suspicious) | finding | clean |
-| `onnx-external-data-memory` | finding | not run | not run | not run | not run |
-| `onnx-external-data-traversal` | finding | not run | not run | not run | not run |
-| `onnx-initializer-size` | finding | not run | not run | not run | not run |
-| `onnx-metadata-script` | finding | not run | not run | not run | not run |
-| `openvino-bin-pickle` | finding | not run | not run | not run | not run |
-| `openvino-bin-tail` | withheld (NOT_TESTED) | not run | not run | not run | not run |
-| `openvino-const-past-bin` | withheld (NOT_TESTED) | not run | not run | not run | not run |
-| `openvino-const-size` | finding | not run | not run | not run | not run |
-| `openvino-rt-info-script` | finding | not run | not run | not run | not run |
 | `safetensors-appended-bytes` | finding | could not scan | clean | could not scan | could not scan |
 | `safetensors-metadata-script` | finding | clean | clean | finding (not a pickle) | could not scan |
 

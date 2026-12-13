@@ -150,3 +150,15 @@ quarantine with `xattr -d com.apple.quarantine socair`. A download with
 
 The optional keyless verifier, `socair-sigstore`, is released and checked the
 same way. See `tools/socair-sigstore/README.md` for what it does.
+
+## Report verification compatibility
+
+Verify a signed attestation (`socair verify` or `socair airlock promote`) with
+a `socair` binary at least as new as the version that signed it. `socair verify`
+decodes the signed report strictly (`DisallowUnknownFields`) so a verifier
+never silently accepts fields it does not display or validate; an older binary
+reading a report from a newer release that added a field refuses it and names
+the unknown field. Admission verifiers using `github.com/defilantech/socair-verify`
+(such as LLMKube) decode only the fields they enforce and are unaffected. After
+`v0.1.0`, any additive schema change will carry a format-version signal so older
+verifiers can distinguish a newer format from a malformed report (#250).
