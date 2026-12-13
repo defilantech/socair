@@ -7,6 +7,30 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.10](https://github.com/defilantech/socair/compare/v0.1.0-rc.9...v0.1.0-rc.10) (2026-12-13)
+
+
+### Features
+
+* **airlock:** ingest Ollama manifests/blobs and add local model discovery ([#342](https://github.com/defilantech/socair/issues/342)) ([6ce88fb](https://github.com/defilantech/socair/commit/6ce88fba04ef6d558916a4278700782c89755a04))
+* **tensors:** cross-format GGUF dequantization and spectral residual lineage ([#339](https://github.com/defilantech/socair/issues/339)) ([49a2c5c](https://github.com/defilantech/socair/commit/49a2c5c47ec6a0f3e3c586dba9ec8320e86a8e27))
+* **tier2:** tool-gated template probes, tokenizer triggers, and quantization differential ([#340](https://github.com/defilantech/socair/issues/340)) ([88aa251](https://github.com/defilantech/socair/commit/88aa2512b8e9cf87bb09f87c11a68572c516e3f0))
+
+
+### Documentation
+
+* **benchmark:** refresh 5-scanner comparison across 84 cases and document [#250](https://github.com/defilantech/socair/issues/250) verify compatibility ([#341](https://github.com/defilantech/socair/issues/341)) ([46d224d](https://github.com/defilantech/socair/commit/46d224dc5b2e766f4f00aba63d42f32da7aba16b))
+
+
+### Dependencies
+
+* bump distroless/static-debian13 from `18f4cc2` to `25ac8f0` ([#315](https://github.com/defilantech/socair/issues/315)) ([5011ae5](https://github.com/defilantech/socair/commit/5011ae5ad2f98b10a37486de9b04c67f781763e4))
+* bump distroless/static-debian13 from `25ac8f0` to `aafe993` ([#322](https://github.com/defilantech/socair/issues/322)) ([4a65fcd](https://github.com/defilantech/socair/commit/4a65fcd6b4c143f0ddb54aa058b86b0e4d475e8f))
+* bump go.opentelemetry.io/otel/trace from 1.44.0 to 1.47.0 in /tools/socair-sigstore ([#321](https://github.com/defilantech/socair/issues/321)) ([c799a79](https://github.com/defilantech/socair/commit/c799a794450cdfb1e9bab7ec036f9a39709bce5b))
+* bump node from `4b150b4` to `e9f565d` ([#327](https://github.com/defilantech/socair/issues/327)) ([ac647a0](https://github.com/defilantech/socair/commit/ac647a06653ce7eb96720ed160c4a5840116342c))
+* use Go 1.27.5 in CI/releases and bump x/net in socair-sigstore ([#343](https://github.com/defilantech/socair/issues/343)) ([a0712b0](https://github.com/defilantech/socair/commit/a0712b04a57cf3d1d9e0cca79b7b0c6835feb98a))
+* **web:** move the wizard to SvelteKit 3 ([#313](https://github.com/defilantech/socair/issues/313)) ([9515b36](https://github.com/defilantech/socair/commit/9515b36d0546576d4685e247a05ca5222f22f13e))
+
 ## [0.1.0-rc.9](https://github.com/defilantech/socair/compare/v0.1.0-rc.8...v0.1.0-rc.9) (2026-11-04)
 
 
