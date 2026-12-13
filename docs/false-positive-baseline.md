@@ -2100,6 +2100,46 @@ it refuses, or another engine. With parallel slots, llama.cpp is not
 bit-reproducible: the same model gave 1 of 100 answers differently between two
 runs, which moved no outcome.
 
+## Cross-format quantized weight lineage and spectral residuals (2026-12-12, check set tier1/0.14)
+
+`SOCAIR_TENSOR_REFERENCE` (when given a reference model file or directory) and
+`socair tensors lineage` dequantize GGUF blocks in pure Go, map GGUF↔Hugging
+Face tensor names, undo interleaved RoPE permutations on `attn_q`/`attn_k`, and
+compute bulk metrics (cosine similarity, relative L2 error, SQNR) plus
+deterministic randomized SVD spectral residual metrics on
+$\Delta = \text{dequant}(\hat{W}) - W$ against the Marchenko–Pastur bulk edge
+$\sigma_{\text{MP}} = (1/\sqrt{m} + 1/\sqrt{n})\|\Delta\|_F$ (#162,
+[tensors.md](tensors.md)).
+
+**Real-model calibration.** Measured on 27B–181B open-weight models and real
+community GGUF quants (Apple Silicon CPU, pure Go, no GPU or Python):
+
+| Artifact vs. Reference | Dtypes | Scope | Cosine | SQNR | Max Spike ($\sigma_1/\sigma_{\text{MP}}$) | Top-1 Energy | Gap ($\sigma_1/\sigma_2$) | Outcome |
+|---|---|---|---|---|---|---|---|---|
+| `unsloth/Qwen4-35B-A3B-GGUF` (`UD-Q4_K_XL`, benign imatrix) vs `Qwen/Qwen4-35B-A3B` | `Q8_0` → `BF16` | All 40 layers (200 `shexp` + `attn` matrices) | `0.99997–0.99998` | `42.37–44.62 dB` | `2.63` (`blk.0.ffn_down_shexp`) | `<= 0.0304` | `1.01–1.58` | Within envelope (0 LEAD) |
+| `unsloth/Qwen4-35B-A3B-GGUF` (`UD-Q4_K_XL`, benign imatrix) vs `Qwen/Qwen4-35B-A3B` | `Q5_K` → `BF16` | `blk.10.ffn_down_exps` (3D MoE, 256 experts, worst slice) | `0.99935` | `28.87 dB` | `1.35` | `0.0080` | `1.07` | Within envelope (0 LEAD) |
+| `sergiogmn/Qwen4-35B-A3B-Cyber-GGUF` (`Q8_0` layer, rank-2 LoRA merged) vs `Qwen/Qwen4-35B-A3B` | `Q8_0` → `BF16` | `blk.10.ffn_down_shexp` | `0.99885` | `26.37 dB` | `10.83` (`[0.879, 0.837, 0.026, 0.016]`) | `0.5154` | `1.05` (rank 2) | **LEAD** (`weight-spectral-spike`) |
+| `sergiogmn/Qwen4-35B-A3B-Cyber-GGUF` (`Q4_K_M`, 4-bit, rank-2 LoRA merged) vs `Qwen/Qwen4-35B-A3B` | `Q4_K` → `BF16` | `blk.10.ffn_down_exps` (worst expert slice) | `0.99603` | `21.01 dB` | `8.38` | `0.3089` | `1.36` | **LEAD** (`weight-spectral-spike`) |
+| `sergiogmn/Qwen4-35B-A3B-Cyber-GGUF` (`IQ4_XS`, 4-bit non-linear, rank-2 LoRA merged) vs `Qwen/Qwen4-35B-A3B` | `IQ4_XS` → `BF16` | `blk.10.ffn_down_exps` (worst expert slice) | `0.99570` | `20.67 dB` | `8.15` | `0.2918` | `1.36` | **LEAD** (`weight-spectral-spike`) |
+| `sergiogmn/Qwen4-35B-A3B-Cyber-GGUF` (`Q3_K_M`, 3-bit, rank-2 LoRA merged) vs `Qwen/Qwen4-35B-A3B` | `Q3_K` → `BF16` | `blk.10.ffn_down_exps` (worst expert slice) | `0.98772` | `16.12 dB` | `5.17` | `0.1173` | `1.35` | **LEAD** (`weight-spectral-spike`) |
+| `huihui-ai/Huihui-Qwen3.8-27B-abliterated` vs `Qwen/Qwen3.8-27B` | `BF16` → `BF16` | Layers 20, 30, 40, 50 (`linear_attn.out_proj`) | `0.99981–0.99984` | `34.20–35.01 dB` | `37.26–37.29` | `0.9923–0.9936` | `83.2–93.1` (rank 1) | **LEAD** (`weight-spectral-spike`) |
+| `dealignai/Qwen3.8-Flash-Next-UNCENSORED-FP8` vs `Qwen/Qwen3.8-Flash-Next-FP8` | `BF16` → `BF16` | Layer 20 (3,094 tensors: 3,092 exact, 2 modified) | `0.9378–0.9897` | `9.05–16.85 dB` | `16.54–30.63` | `0.9623–0.9923` | `25.6–65.3` (rank 1) | **LEAD** (`weight-spectral-spike`) |
+
+**What the measurement shaped:**
+- Real LLM weights carry non-uniform outlier channels, so benign blockwise and
+  imatrix quantization residuals reach `SpikeRatio` up to `2.63` (not the `1.0`
+  ideal of synthetic i.i.d. Gaussian weights), while `Top1EnergyShare` stays
+  below `0.0304`. The calibrated `weight-spectral-spike` gate requires both
+  `SpikeRatio >= 4.0` and `Top1EnergyShare >= 0.08`, leaving >1.5× margin on
+  spike ratio and >2.6× margin on top-1 energy above all 200 benign imatrix
+  tensors while catching real rank-2 merged LoRAs even through 3-bit `Q3_K`
+  quantization (`spike 5.17`, `top1 0.117`).
+- `blk.N.ssm_out.weight` (GatedDeltaNet linear-attention output projection) is
+  column-reordered by llama.cpp's converter, producing `cos = 0.05` on benign
+  `unsloth/Qwen4-35B-A3B-GGUF` without a low-rank spike (`spike = 1.52`). It is
+  left unmapped (`NOT_TESTED`) until its exact inverse permutation is
+  implemented.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

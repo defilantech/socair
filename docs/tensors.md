@@ -25,6 +25,7 @@ malicious model. The reference is only as good as the review behind it.
 ```
 socair tensors <path> [--out m.json]
 socair tensors diff <artifact|manifest> <reference artifact|manifest> [--out c.json]
+socair tensors lineage <artifact> <reference> [--out l.json] [--no-spectral] [--filter <substr>] [--workers <n>]
 ```
 
 `socair tensors` reads a model directory, a GGUF file, or a safetensors file.
@@ -35,6 +36,19 @@ It writes a `socair.tensors/v1` manifest (below) to standard output, or to
 a model or a manifest that `socair tensors` wrote. It writes the comparison as
 JSON and prints a summary. It exits 0 only when every tensor on both sides
 matches under its own name, and 1 otherwise.
+
+`socair tensors lineage` compares two model artifacts (GGUF or safetensors,
+single file or directory) weight by weight across formats and quantizations. It
+dequantizes GGUF blocks in pure Go (`F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`,
+`Q5_0`, `Q5_1`, `Q8_0`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`,
+`IQ4_NL`, `IQ4_XS`, `MXFP4`), decodes safetensors floats (`F32`, `F16`, `BF16`,
+`F8_E4M3`, `F8_E5M2`), maps GGUF tensor names to Hugging Face safetensors
+names, automatically undoes llama.cpp's interleaved RoPE row permutation on
+`attn_q` and `attn_k`, and computes both bulk fidelity metrics (cosine
+similarity, relative L2 error, SQNR in dB) and spectral residual analysis on
+$\Delta = \text{dequant}(\hat{W}) - W$. It writes a `socair.lineage/v1` report
+to stdout or `--out`, summarizes the highest spectral spikes to stderr, and
+exits 1 if any tensor crosses the calibrated anomaly thresholds.
 
 ## The manifest
 
@@ -105,8 +119,8 @@ Each tensor is used once.
 
 ## The Tensor reference row
 
-`SOCAIR_TENSOR_REFERENCE=<manifest>` adds a Tensor reference row to every scan.
-Without it there is no row, and nothing about a scan changes.
+`SOCAIR_TENSOR_REFERENCE=<manifest|model>` adds a Tensor reference row to every
+scan. Without it there is no row, and nothing about a scan changes.
 
 The report names the reference in `scope.reference_data` by its file name and
 the SHA-256 of its bytes, never by a path. A reference that cannot be read
@@ -121,15 +135,30 @@ stops the scan.
 It never FAILs: weights that differ from a reference are not evidence of
 malice.
 
-**Across file formats it does not judge.** A converter renames tensors, and it
-can reorder, split, fuse, or quantize them. For example, llama.cpp reorders the
-rows of the Q and K projections for Llama-style models (`LlamaModel.permute` in
-`conversion/llama.py`, at commit `529ac89`, and the same in about a dozen other
-architectures' converters). A GGUF of a reviewed model therefore leaves Q and
-K tensors unmatched without any change to the model.
+### Model artifact reference (cross-format / quantized weight lineage)
 
-**A quantized model has no exact encoding** to compare with its float
-original. #162 covers similarity for those.
+When `SOCAIR_TENSOR_REFERENCE` names a reference model file or directory (GGUF
+or safetensors), Socair runs weight-level lineage comparison
+(`tensors.CompareLineage`) directly against the reference weights.
+
+Scalar cosine similarity and SQNR cannot distinguish a surgical low-rank weight
+edit (abliteration, ROME/MEMIT, or a small merged LoRA) from 4-bit quantization
+noise, because the edit's Frobenius norm (1–2% of $\|W\|_F$) is smaller than
+`Q4_K_M` quantization error (~5%). Quantization noise spreads across all
+singular directions (bounded near the Marchenko–Pastur bulk edge
+$\sigma_{\text{MP}} = (1/\sqrt{m} + 1/\sqrt{n})\|\Delta\|_F$), whereas a
+low-rank edit concentrates into a few singular directions and spikes cleanly
+above $\sigma_{\text{MP}}$ even after 3-bit or 4-bit quantization.
+
+| Result | When |
+|---|---|
+| PASS | Same-format exact match on every paired tensor, with nothing unmatched or unread. |
+| LEAD | A paired weight matrix shows a coherent low-rank residual (`weight-spectral-spike`: `SpikeRatio >= 4.0` and `Top1EnergyShare >= 0.08`), or severe bulk weight divergence (`weight-bulk-divergence`: `Cosine < 0.90`, `SQNR < 8.0 dB` on tensors with ≥ 256 elements, or non-finite values). |
+| NOT_TESTED | Every paired tensor falls within the quantization envelope, but the comparison is quantized or cross-format (quantization noise hides edits below the detection floor and unmapped/reordered tensors are not compared). The notes record the measured envelope (paired count, RoPE-unpermuted count, min cosine, min SQNR, max spectral spike). |
+
+Calibration against real 27B–181B models (benign Unsloth imatrix quants, rank-2
+LoRAs merged into `Q3_K`/`IQ4_XS`/`Q4_K`/`Q8_0`, and real abliterated models)
+is recorded in [false-positive-baseline.md](false-positive-baseline.md).
 
 A header-only scan reads no tensor data, so the row is NOT_TESTED there.
 
@@ -138,7 +167,8 @@ A header-only scan reads no tensor data, so the row is NOT_TESTED there.
 - **Torch checkpoints** (`.bin`, `.pt`): not fingerprinted yet. The pickle
   grammar's model of the checkpoint (`pickle.ReadStateDict`) is the way in.
 - **ONNX and other formats:** not read.
-- **Undoing a converter's reordering**, so a GGUF's Q and K can be compared
-  with the safetensors original.
+- **Fused, split, or converter-reordered tensors outside `attn_q`/`attn_k`**
+  (such as GatedDeltaNet `ssm_out.weight` column permutations or fused
+  `gate_up_proj`): left honestly unmatched (`NOT_TESTED`), never guessed.
 - **Reference manifests in the signed feed**, so a published model's
   fingerprints can be compared without the model.

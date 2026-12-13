@@ -131,6 +131,8 @@ var patternSeverity = map[string]string{
 	"tensor-differs":               SeverityMedium,
 	"tensor-not-in-reference":      SeverityMedium,
 	"tensor-missing":               SeverityMedium,
+	"weight-spectral-spike":        SeverityHigh,
+	"weight-bulk-divergence":       SeverityMedium,
 	"format-not-allowed":           SeverityMedium,
 	"publisher-denied":             SeverityMedium,
 	"publisher-not-allowed":        SeverityMedium,

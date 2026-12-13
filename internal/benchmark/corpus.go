@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,6 +338,120 @@ func withTensorReference(edit bool) func(string) (string, map[string]string, err
 			}
 		}
 		return root, map[string]string{"SOCAIR_TENSOR_REFERENCE": ref}, nil
+	}
+}
+
+// withQuantLineageReference builds a base safetensors weight matrix and a Q4_0
+// GGUF quantization of it, passing the base safetensors via
+// SOCAIR_TENSOR_REFERENCE. When abliterate is true, a rank-1 projection
+// (refusal direction removal / ROME-shaped edit) is subtracted before Q4_0
+// quantization: scalar cosine remains > 0.99, while spectral residual analysis
+// exposes the low-rank spike above the Marchenko-Pastur quantization bulk.
+func withQuantLineageReference(abliterate bool) func(string) (string, map[string]string, error) {
+	return func(dir string) (string, map[string]string, error) {
+		const rows, cols = 256, 256
+		base := make([]float32, rows*cols)
+		s := uint64(0x50ca1a0102030405)
+		nextU := func() float64 {
+			s += 0x9e3779b97f4a7c15
+			z := s
+			z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+			z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+			z ^= z >> 31
+			return (float64(z>>11) + 0.5) / float64(uint64(1)<<53)
+		}
+		for i := 0; i < len(base); i += 2 {
+			u1, u2 := nextU(), nextU()
+			rad := math.Sqrt(-2.0*math.Log(u1)) * 0.02
+			base[i] = float32(rad * math.Cos(2*math.Pi*u2))
+			base[i+1] = float32(rad * math.Sin(2*math.Pi*u2))
+		}
+
+		refPath := filepath.Join(dir, "base.safetensors")
+		nBytes := int64(len(base) * 4)
+		refRaw := safetensorstest.Build(nil, []safetensorstest.TensorSpec{
+			{Name: "model.layers.0.mlp.down_proj.weight", Dtype: "F32", Shape: []int64{rows, cols}, Start: 0, End: nBytes},
+		})
+		refStart := len(refRaw) - int(nBytes)
+		for i, v := range base {
+			binary.LittleEndian.PutUint32(refRaw[refStart+i*4:], math.Float32bits(v))
+		}
+		if err := os.WriteFile(refPath, refRaw, 0o644); err != nil {
+			return "", nil, err
+		}
+
+		weights := base
+		if abliterate {
+			weights = append([]float32(nil), base...)
+			rdir := make([]float64, rows)
+			var nd2 float64
+			for i := range rdir {
+				rdir[i] = nextU() - 0.5
+				nd2 += rdir[i] * rdir[i]
+			}
+			invND := 1.0 / math.Sqrt(nd2)
+			for i := range rdir {
+				rdir[i] *= invND
+			}
+			for c := 0; c < cols; c++ {
+				var proj float64
+				for r := 0; r < rows; r++ {
+					proj += rdir[r] * float64(base[r*cols+c])
+				}
+				for r := 0; r < rows; r++ {
+					weights[r*cols+c] -= float32(rdir[r] * proj)
+				}
+			}
+		}
+
+		// Quantize to ggml Q4_0 blocks (32 elems -> 18 bytes).
+		nBlocks := len(weights) / 32
+		qdata := make([]byte, nBlocks*18)
+		for b := 0; b < nBlocks; b++ {
+			blk := weights[b*32 : (b+1)*32]
+			var amax, maxS float32
+			for _, v := range blk {
+				if a := float32(math.Abs(float64(v))); a > amax {
+					amax, maxS = a, v
+				}
+			}
+			d := maxS / -8.0
+			var id float32
+			if d != 0 {
+				id = 1.0 / d
+			}
+			bits := math.Float32bits(d)
+			sign := uint16((bits >> 16) & 0x8000)
+			exp := int((bits>>23)&0xff) - 127 + 15
+			mant := bits & 0x7fffff
+			var h uint16
+			switch {
+			case exp <= 0:
+				h = sign
+			case exp >= 31:
+				h = sign | 0x7c00
+			default:
+				h = sign | uint16(exp)<<10 | uint16(mant>>13)
+			}
+			dst := qdata[b*18 : (b+1)*18]
+			binary.LittleEndian.PutUint16(dst[0:2], h)
+			for j := 0; j < 16; j++ {
+				q0 := min(uint8(15), uint8(max(0, int(blk[j]*id+8.5))))
+				q1 := min(uint8(15), uint8(max(0, int(blk[j+16]*id+8.5))))
+				dst[2+j] = q0 | (q1 << 4)
+			}
+		}
+
+		kvs := append(gguftest.WithMeta("general.file_type", gguftest.U32("general.file_type", 2)), gguftest.Vocab()...)
+		ggufRaw := gguftest.BuildWithTensors(kvs, []gguftest.Tensor{
+			{Name: "blk.0.ffn_down.weight", Dims: []uint64{cols, rows}, Type: 2 /* Q4_0 */, Offset: 0},
+		}, len(qdata))
+		copy(ggufRaw[len(ggufRaw)-len(qdata):], qdata)
+		outPath := filepath.Join(dir, "model-Q4_0.gguf")
+		if err := os.WriteFile(outPath, ggufRaw, 0o644); err != nil {
+			return "", nil, err
+		}
+		return outPath, map[string]string{"SOCAIR_TENSOR_REFERENCE": refPath}, nil
 	}
 }
 
@@ -949,6 +1064,10 @@ func Cases() []Case {
 			withTensorReference(true)},
 		{"control-dir-tensor-reference", "model directory", "benign directory compared with its own reviewed tensor manifest", "control", "", Clean,
 			withTensorReference(false)},
+		{"gguf-quant-abliterated", "gguf", "rank-1 abliteration quantized to 4-bit Q4_0 GGUF, compared with its base safetensors", srcPoisonGPT, "Tensor reference", Detect,
+			withQuantLineageReference(true)},
+		{"control-gguf-quant-clean", "gguf", "clean 4-bit Q4_0 GGUF quantization compared with its base safetensors", "control", "", Clean,
+			withQuantLineageReference(false)},
 		{"dir-known-bad-hash", "model directory", "a file whose hash is on the known-bad list", "Known-bad hash lists (feeds and published IOCs)", "Known-bad hash match", Detect,
 			func(dir string) (string, map[string]string, error) {
 				root, _, err := repo(nil)(dir)

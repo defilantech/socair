@@ -29,6 +29,119 @@ const (
 // maxFindings bounds the findings a row lists; the notes count the rest.
 const maxFindings = 50
 
+// InspectLineage grades a weight-level lineage comparison (cross-format GGUF ↔
+// safetensors, or quantized vs float weights) produced by tensors.CompareLineage.
+//
+// A spectral spike (low-rank residual above the Marchenko-Pastur quantization
+// noise ceiling, as abliteration, ROME/MEMIT, or merged LoRAs leave) or severe
+// bulk divergence raises a LEAD. Clean quantized comparisons stay NOT_TESTED
+// with their measured envelope, never PASS, because quantization noise hides
+// edits below the detection floor. Only an exact same-format match across every
+// tensor with nothing unmatched or unread returns PASS. Never FAILs.
+func InspectLineage(rep *tensors.LineageReport, repErr error, refName string) checks.Result {
+	r := checks.Result{Name: Name, LooksFor: LooksFor}
+	against := "against " + refName
+	if rep != nil && rep.Reference.Name != "" {
+		against += ", which describes " + rep.Reference.Name
+	}
+	stopped := "It compares weights only: it says nothing about whether the reference model is safe."
+	if repErr != nil {
+		r.Status = checks.NotTested
+		r.Notes = "weight lineage was not compared " + against + " (" + repErr.Error() + "). " + stopped
+		return r
+	}
+	if rep == nil || rep.Paired == 0 {
+		r.Status = checks.NotTested
+		r.Notes = "no tensors paired for weight-lineage comparison " + against + ". " + stopped
+		return r
+	}
+
+	findings := tensors.EvaluateLineage(rep)
+	var minCos, minSQNR, maxSpike float64
+	hasCos, hasSQNR, hasSpike := false, false, false
+	var errored int
+	for _, e := range rep.Entries {
+		if e.Error != "" {
+			errored++
+			continue
+		}
+		if !hasCos || e.Cosine < minCos {
+			minCos = e.Cosine
+			hasCos = true
+		}
+		if e.SQNRdB != nil && (!hasSQNR || *e.SQNRdB < minSQNR) {
+			minSQNR = *e.SQNRdB
+			hasSQNR = true
+		}
+		if e.Spectral != nil && (!hasSpike || e.Spectral.SpikeRatio > maxSpike) {
+			maxSpike = e.Spectral.SpikeRatio
+			hasSpike = true
+		}
+	}
+
+	summary := fmt.Sprintf("Compared weights %s: %d tensor(s) paired (%d exact, %d spectral",
+		against, rep.Paired, rep.ExactMatches, rep.SpectralAnalyzed)
+	if rep.RoPEUnpermuted > 0 {
+		summary += fmt.Sprintf(", %d RoPE-unpermuted", rep.RoPEUnpermuted)
+	}
+	summary += ")"
+	if hasCos {
+		summary += fmt.Sprintf("; min cosine %.5f", minCos)
+	}
+	if hasSQNR {
+		summary += fmt.Sprintf(", min SQNR %.2f dB", minSQNR)
+	}
+	if hasSpike {
+		summary += fmt.Sprintf(", max spectral spike %.2f× MP edge", maxSpike)
+	}
+	notes := []string{summary}
+
+	if len(findings) > 0 {
+		r.Status = checks.Lead
+		for _, f := range findings {
+			r.Findings = appendFinding(r.Findings, checks.Finding{
+				Pattern: f.Pattern,
+				Span:    f.Span,
+				Detail:  f.Detail,
+			})
+		}
+		notes = append(notes, fmt.Sprintf("%d tensor(s) fell outside the quantization envelope", len(findings)))
+		if len(findings) > len(r.Findings) {
+			notes = append(notes, fmt.Sprintf("%d more are not listed", len(findings)-len(r.Findings)))
+		}
+		r.Notes = strings.Join(notes, "; ") + ". " + stopped
+		return r
+	}
+
+	var gaps []string
+	if rep.CrossFormat || rep.ExactMatches < rep.Paired {
+		gaps = append(gaps, "all paired tensors lie within the quantization envelope, but quantized or cross-format comparison cannot certify exact weight identity")
+	}
+	if errored > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d paired tensor(s) could not be dequantized", errored))
+	}
+	if len(rep.UnmatchedArtifact) > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d artifact tensor(s) were not paired with the reference", len(rep.UnmatchedArtifact)))
+	}
+	if len(rep.UnmatchedRef) > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d reference tensor(s) were not paired with the artifact", len(rep.UnmatchedRef)))
+	}
+	if len(rep.UnreadArtifact) > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d artifact file(s) or tensor(s) were unread", len(rep.UnreadArtifact)))
+	}
+	if len(rep.UnreadRef) > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d reference file(s) or tensor(s) were unread", len(rep.UnreadRef)))
+	}
+	if len(gaps) > 0 {
+		r.Status = checks.NotTested
+		r.Notes = strings.Join(append(notes, gaps...), "; ") + ". " + stopped
+		return r
+	}
+	r.Status = checks.Pass
+	r.Notes = strings.Join(notes, "; ") + ": every paired tensor matches the reference exactly. " + stopped
+	return r
+}
+
 // Inspect compares the artifact's manifest (or the error that kept it from
 // being read) with the reference, which refName names in the notes.
 func Inspect(art *tensors.Manifest, artErr error, ref *tensors.Manifest, refName string) checks.Result {

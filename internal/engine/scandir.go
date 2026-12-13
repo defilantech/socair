@@ -294,7 +294,7 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	}); ok {
 		results = append(results, row)
 	}
-	if row, ok := refs.tensorRow(func() (*tensors.Manifest, error) {
+	if row, ok := refs.tensorRow(root, true, func() (*tensors.Manifest, error) {
 		paths := make([]string, len(files))
 		for i, f := range files {
 			paths[i] = f.Path

@@ -170,7 +170,11 @@ func loadReferences(now time.Time) (*references, error) {
 			return nil, fmt.Errorf("SOCAIR_TENSOR_REFERENCE: %w", err)
 		}
 		r.tensorRef = ref
-		r.describe = append(r.describe, fmt.Sprintf("tensor reference %s (%d tensors)", ref.name, len(ref.manifest.Tensors)))
+		if ref.manifest != nil {
+			r.describe = append(r.describe, fmt.Sprintf("tensor reference %s (%d tensors)", ref.name, len(ref.manifest.Tensors)))
+		} else {
+			r.describe = append(r.describe, fmt.Sprintf("tensor reference %s (model weights)", ref.name))
+		}
 	}
 	if p := strings.TrimSpace(os.Getenv("SOCAIR_DENYLIST")); p != "" {
 		entries, f, err := loadDenylist(p)
