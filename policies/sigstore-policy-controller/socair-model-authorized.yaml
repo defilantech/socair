@@ -1,0 +1,128 @@
+# Admit a pod's model artifacts only when each carries a Socair binding,
+# signed by a trusted key, whose promotion state is "authorized".
+#
+# Sigstore policy-controller ClusterImagePolicy, policy.k8s.io/v1alpha1,
+# targeting policy-controller v0.15.1. docs/admission.md says what it checks
+# and what it does not; docs/oci.md describes the binding `socair attach`
+# writes (predicate type https://socair.ai/oci-binding/v1).
+#
+# Before applying, set the two values marked EDIT:
+#   - spec.images: the registry repositories that hold models. Every
+#     reference under them, anywhere in a pod, is a model and must carry a
+#     binding. References elsewhere are not checked by this policy.
+#   - spec.authorities[0].key.data: the public key that signs bindings
+#     (the --key given to `socair attach`), the PEM block of its .pub file
+#     without the Socair-Issuer line. To trust more than one key, add an
+#     authority per key.
+# And, optionally, the one marked EDIT (optional):
+#   - spec.policy.eval.data.runUnexaminedBase: whether a pod may run, as a
+#     container, a model image whose binding covers only its model root (a
+#     KServe ModelCar image). false, as shipped, refuses such a pod.
+apiVersion: policy.k8s.io/v1alpha1
+kind: ClusterImagePolicy
+metadata:
+  name: socair-model-authorized
+  annotations:
+    policy.sigstore.dev/title: Socair model admission (authorized)
+    policy.sigstore.dev/description: >-
+      Refuses a pod whose model artifact has no Socair binding from a trusted
+      key for its manifest digest, or whose binding's promotion state is not
+      authorized.
+spec:
+  images:
+    # EDIT: the registry repositories that hold models.
+    - glob: "registry.example/models/*"
+  authorities:
+    - name: socair
+      key:
+        # EDIT: the public key that signs bindings.
+        data: |
+          -----BEGIN PUBLIC KEY-----
+          REPLACE-WITH-THE-BINDING-SIGNER-PUBLIC-KEY
+          -----END PUBLIC KEY-----
+      # Socair signs offline and writes no transparency log entry, so a
+      # keyless authority cannot verify a Socair binding. Keyless users may
+      # uncomment the block below and set the issuer and subject regex to
+      # match their own signer instead of the pinned key above:
+      # keyless:
+      #   - issuer: "https://token.actions.githubusercontent.com"
+      #     subject: "https://github.com/example/models/.github/workflows/release.yml@refs/heads/main"
+      #     # regex alternative: subjectRegExp: ".*"
+  attestations:
+    - name: binding
+      contains: ["https://socair.ai/oci-binding/v1"]
+  policy:
+    type: cue
+    data: |
+      // Socair model admission (authorized).
+      // input.admissionReviewRequest and input.images carry the pod and its
+      // verified attestations (policy-controller v0.15.1 CUE policy input).
+
+      // EDIT (optional): a binding of an image (`match: model-root`, what
+      // `socair attach` makes of a KServe ModelCar image) covers the files
+      // under its model root, not its base layers or its image config. A
+      // container that runs the image runs those: KServe's ModelCar runs the
+      // image's sh with a writable root filesystem. false refuses a pod that
+      // runs such an image as a container, init container, or ephemeral
+      // container; true admits it, on the operator's trust in the image's
+      // builder. A pod that mounts the image (oci+native://) or hands it to
+      // a puller (oci+fetch://) runs nothing from it and is admitted either
+      // way.
+      runUnexaminedBase: bool | *false
+
+      _pod: input.admissionReviewRequest.request.object.spec
+
+      // Every container that runs an image: containers, initContainers and
+      // ephemeralContainers. Volume mounts and command/args handed to a
+      // puller are not runs.
+      _run: [
+        for c in (_pod.containers + _pod.initContainers + _pod.ephemeralContainers) {
+          c.image
+        }
+      ]
+
+      _images: [
+        for img in input.images {
+          {
+            image: img.image
+            // The verified binding payload, if any.
+            binding: img.attestations.binding
+            state: img.attestations.binding.predicate.attestation.promotion_state
+            runs: img.image in _run
+            unexaminedBase: [
+              for l in img.attestations.binding.predicate.artifact.layers
+              if l.role == "base" { l }
+            ]
+          }
+        }
+      ]
+
+      // Every matched image must carry a Socair binding signed by a trusted
+      // key for its manifest digest.
+      _signed: [
+        for i in _images
+        if i.binding == _|_ || i.binding == null {
+          "no Socair binding signed by a trusted key for this manifest digest: \(i.image)"
+        }
+      ]
+
+      // This policy admits only promotion state authorized.
+      _authorized: [
+        for i in _images
+        if i.state != "authorized" {
+          "this policy admits only promotion state authorized: \(i.image) is \(i.state)"
+        }
+      ]
+
+      // A container that runs a model image whose binding covers only its
+      // model root is refused unless runUnexaminedBase is true.
+      _unexamined: [
+        for i in _images
+        if !runUnexaminedBase && i.runs && len(i.unexaminedBase) > 0 {
+          "this pod runs a model image whose binding covers only its model root, not the base layers and image config the container runs (set runUnexaminedBase to admit it): \(i.image)"
+        }
+      ]
+
+      // Admission decision: no violations.
+      violations: _signed + _authorized + _unexamined
+      admit: len(violations) == 0
