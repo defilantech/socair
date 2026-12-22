@@ -44,8 +44,15 @@ func (p Policy) Admit(env []byte, sha256 string) (*Attestation, error) {
 	case StateAuthorized:
 	case StateAuthorizedWithConditions:
 		if !p.AllowConditions {
-			return a, policyErr("attestation is authorized_with_conditions (accepted by %s for %s) and this policy admits only authorized",
-				a.AcceptedBy, strings.Join(a.AcceptedSurfaces, ", "))
+			var reasons []string
+			if len(a.AcceptedSurfaces) > 0 {
+				reasons = append(reasons, fmt.Sprintf("accepted by %s for %s", a.AcceptedBy, strings.Join(a.AcceptedSurfaces, ", ")))
+			}
+			if len(a.ReviewedLeads) > 0 {
+				reasons = append(reasons, fmt.Sprintf("LEADs cleared by internal review by %s for %s", a.ReviewedBy, strings.Join(a.ReviewedLeads, ", ")))
+			}
+			return a, policyErr("attestation is authorized_with_conditions (%s) and this policy admits only authorized",
+				strings.Join(reasons, "; "))
 		}
 	default:
 		return a, policyErr("attestation state %q does not authorize promotion", a.State)

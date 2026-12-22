@@ -348,7 +348,25 @@
         "accepted_at": { "type": "string" },
         "acceptance_expires": { "type": "string", "format": "date-time" },
         "acceptance": { "type": "string", "contentEncoding": "base64" },
-        "reviewed_document_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "reviewed_document_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "reviewed_leads": { "type": "array", "items": { "type": "string" } },
+        "reviewed_by": { "type": "string" },
+        "reviewed_at": { "type": "string" },
+        "review_expires": { "type": "string", "format": "date-time" },
+        "lead_review": { "type": "string", "contentEncoding": "base64" },
+        "lead_review_document_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "reviewed_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          }
+        }
       }
     },
     "verification": {

@@ -115,6 +115,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
+	case "review":
+		if err := reviewCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
 	case "verify":
 		if err := verifyCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -169,7 +174,9 @@ Usage:
                            write a canonical tokenizer table for a feed or SOCAIR_TOKENIZER_REFERENCE
   socair accept --attestation <r.dsse.json> --key <acceptor.key> --by <name> --expires <time>
                            sign an acceptance of a withheld report's untested surfaces
-  socair sign --key <key> --attestation <r.dsse.json> --acceptance <a.dsse.json>
+  socair review --attestation <r.dsse.json> --key <reviewer.key> --by <name> --expires <time> --statement <text>
+                           sign an internal review clearing a withheld report's LEAD rows
+  socair sign --key <key> --attestation <r.dsse.json> [--acceptance <a.dsse.json>] [--review <lr.dsse.json>]
                            re-issue it as authorized with conditions
   socair verify <attestation> --trusted <key.pub|dir> [--artifact <path>]
                            verify an attestation, and that a file is its artifact

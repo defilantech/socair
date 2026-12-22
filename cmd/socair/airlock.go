@@ -253,12 +253,12 @@ func airlockRecheck(args []string) error {
 }
 
 func airlockTrust(args []string) error {
-	const usage = "usage: socair airlock trust add [--acceptor] <key.pub> [--name <issuer>] [--store <path>]"
+	const usage = "usage: socair airlock trust add [--acceptor | --reviewer] <key.pub> [--name <issuer>] [--store <path>]"
 	if len(args) == 0 || args[0] != "add" {
 		return errors.New(usage)
 	}
 	fs := parseFlags(args[1:])
-	if err := fs.allow("acceptor", "name", "store"); err != nil {
+	if err := fs.allow("acceptor", "name", "reviewer", "store"); err != nil {
 		return err
 	}
 	// "--acceptor key.pub" parses as a flag with a value, "key.pub
@@ -266,6 +266,13 @@ func airlockTrust(args []string) error {
 	acceptor := fs.has("acceptor")
 	if v := fs.val("acceptor"); v != "" && v != "true" {
 		fs.pos = append(fs.pos, v)
+	}
+	reviewer := fs.has("reviewer")
+	if v := fs.val("reviewer"); v != "" && v != "true" {
+		fs.pos = append(fs.pos, v)
+	}
+	if acceptor && reviewer {
+		return errors.New("pass at most one of --acceptor or --reviewer")
 	}
 	if len(fs.pos) != 1 {
 		return errors.New(usage)
@@ -280,6 +287,14 @@ func airlockTrust(args []string) error {
 			return err
 		}
 		fmt.Printf("store %s now honours acceptances signed by key %s\n", s.Root, id)
+		return nil
+	}
+	if reviewer {
+		id, err := s.TrustReviewer(fs.pos[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("store %s now honours internal LEAD reviews signed by key %s\n", s.Root, id)
 		return nil
 	}
 	name := fs.val("name")

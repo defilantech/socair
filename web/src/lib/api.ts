@@ -23,6 +23,11 @@ export interface CheckResult {
 	maps_to?: { framework: string; version?: string; id: string; name: string }[];
 }
 
+export interface ReviewedFile {
+	path: string;
+	sha256: string;
+}
+
 export interface PromotionAuthorization {
 	authorized: boolean;
 	state: string;
@@ -33,6 +38,15 @@ export interface PromotionAuthorization {
 	/** The acceptor's signed acceptance (base64 DSSE envelope); absent means unsigned. */
 	acceptance?: string;
 	reviewed_document_hash?: string;
+	/** LEAD rows cleared by signed internal review (never PASS). */
+	reviewed_leads?: string[];
+	reviewed_by?: string;
+	reviewed_at?: string;
+	review_expires?: string;
+	/** The reviewer's signed LEAD review (base64 DSSE envelope). */
+	lead_review?: string;
+	lead_review_document_hash?: string;
+	reviewed_files?: ReviewedFile[];
 }
 
 export interface Artifact {

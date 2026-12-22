@@ -27,6 +27,8 @@ const (
 	StatementType = "https://in-toto.io/Statement/v1"
 	// PredicateType names the Socair report predicate.
 	PredicateType = "https://socair.ai/attestation/v1"
+	// LeadReviewPredicateType names an internal LEAD review predicate.
+	LeadReviewPredicateType = "https://socair.ai/lead-review/v1"
 	// PayloadType is the DSSE payload type for an in-toto statement.
 	PayloadType = "application/vnd.in-toto+json"
 	// SchemaVersion is the report contract this package reads.
@@ -91,6 +93,10 @@ type predicate struct {
 		Authorized       bool     `json:"authorized"`
 		AcceptedBy       string   `json:"accepted_by"`
 		AcceptedSurfaces []string `json:"accepted_surfaces"`
+		ReviewedBy       string   `json:"reviewed_by"`
+		ReviewedLeads    []string `json:"reviewed_leads"`
+		ReviewExpires    string   `json:"review_expires"`
+		LeadReview       string   `json:"lead_review"`
 	} `json:"promotion_authorization"`
 	Verification struct {
 		DocumentHash string `json:"document_hash"`
@@ -111,6 +117,10 @@ type Attestation struct {
 	State            string
 	AcceptedBy       string
 	AcceptedSurfaces []string
+	ReviewedBy       string
+	ReviewedLeads    []string
+	ReviewExpires    string
+	LeadReview       string
 	Checks           []Check
 	DocumentHash     string
 	// Predicate is the full report, for a caller that needs more of it.
@@ -219,6 +229,10 @@ func Verify(env []byte, ring Keyring) (*Attestation, error) {
 		State:            p.PromotionAuthorization.State,
 		AcceptedBy:       p.PromotionAuthorization.AcceptedBy,
 		AcceptedSurfaces: p.PromotionAuthorization.AcceptedSurfaces,
+		ReviewedBy:       p.PromotionAuthorization.ReviewedBy,
+		ReviewedLeads:    p.PromotionAuthorization.ReviewedLeads,
+		ReviewExpires:    p.PromotionAuthorization.ReviewExpires,
+		LeadReview:       p.PromotionAuthorization.LeadReview,
 		Checks:           p.Checks,
 		DocumentHash:     p.Verification.DocumentHash,
 		Predicate:        st.Predicate,
@@ -226,8 +240,9 @@ func Verify(env []byte, ring Keyring) (*Attestation, error) {
 }
 
 // stateFollowsFromChecks mirrors Socair's own rule: authorized needs every
-// check PASS; authorized_with_conditions needs no FAIL or LEAD and every
-// NOT_TESTED check accepted by a named person; the authorized flag agrees.
+// check PASS; authorized_with_conditions needs no FAIL, every NOT_TESTED check
+// accepted by a named person, and every LEAD check cleared by a signed
+// internal review by a named reviewer; the authorized flag agrees.
 func stateFollowsFromChecks(p predicate) error {
 	pa := p.PromotionAuthorization
 	switch pa.State {
@@ -249,20 +264,45 @@ func stateFollowsFromChecks(p predicate) error {
 	for _, s := range pa.AcceptedSurfaces {
 		accepted[s] = true
 	}
-	if pa.State == StateAuthorizedWithConditions && pa.AcceptedBy == "" {
-		return errors.New("authorized_with_conditions names no acceptor")
+	reviewed := map[string]bool{}
+	for _, s := range pa.ReviewedLeads {
+		reviewed[s] = true
 	}
+	hasNotTested := false
+	hasLead := false
 	for _, c := range p.Checks {
 		switch c.Status {
 		case "PASS":
-		case "FAIL", "LEAD":
-			return fmt.Errorf("state %q over %s check %q", pa.State, c.Status, c.Name)
+		case "FAIL":
+			return fmt.Errorf("state %q over FAIL check %q", pa.State, c.Name)
+		case "LEAD":
+			hasLead = true
+			if pa.State == StateAuthorized || !reviewed[c.Name] {
+				return fmt.Errorf("state %q over unreviewed LEAD check %q", pa.State, c.Name)
+			}
 		case "NOT_TESTED":
+			hasNotTested = true
 			if pa.State == StateAuthorized || !accepted[c.Name] {
 				return fmt.Errorf("state %q over unaccepted NOT_TESTED check %q", pa.State, c.Name)
 			}
 		default:
 			return fmt.Errorf("check %q has unknown status %q", c.Name, c.Status)
+		}
+	}
+	if pa.State == StateAuthorizedWithConditions {
+		if !hasNotTested && !hasLead {
+			return errors.New("authorized_with_conditions has neither NOT_TESTED nor LEAD checks")
+		}
+		if hasNotTested && pa.AcceptedBy == "" {
+			return errors.New("authorized_with_conditions over NOT_TESTED checks names no acceptor")
+		}
+		if hasLead {
+			if pa.ReviewedBy == "" {
+				return errors.New("authorized_with_conditions over LEAD checks names no reviewer")
+			}
+			if pa.LeadReview == "" {
+				return errors.New("authorized_with_conditions over LEAD checks carries no signed lead_review")
+			}
 		}
 	}
 	return nil

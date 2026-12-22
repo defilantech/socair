@@ -44,6 +44,10 @@ const (
 	// surfaces, kept apart from trustDir: the operator who signs a report
 	// does not accept its gaps.
 	acceptorDir = "acceptor-keys"
+	// reviewerDir holds the keys that may sign internal LEAD reviews (#158),
+	// kept apart from both trustDir and acceptorDir so no one reviews their
+	// own scan.
+	reviewerDir = "reviewer-keys"
 	logName     = "log.jsonl"
 )
 
@@ -53,7 +57,7 @@ func Init(root string) (*Store, error) {
 		return nil, errors.New("store root is empty")
 	}
 	s := &Store{Root: root}
-	for _, d := range []string{s.stagingRoot(), s.cleanRoot(), s.TrustPath(), s.AcceptorPath()} {
+	for _, d := range []string{s.stagingRoot(), s.cleanRoot(), s.TrustPath(), s.AcceptorPath(), s.ReviewerPath()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, fmt.Errorf("create store dir: %w", err)
 		}
@@ -101,6 +105,10 @@ func (s *Store) TrustedIssuers() (attest.Keyring, attest.Names, error) {
 // surfaces the airlock honours.
 func (s *Store) AcceptorPath() string { return filepath.Join(s.Root, acceptorDir) }
 
+// ReviewerPath holds the public keys whose signed internal LEAD reviews the
+// airlock honours (#158).
+func (s *Store) ReviewerPath() string { return filepath.Join(s.Root, reviewerDir) }
+
 // AcceptorKeys loads the acceptor keys. None is an error that says how to add
 // one: without them, no conditional attestation crosses.
 func (s *Store) AcceptorKeys() (attest.Keyring, error) {
@@ -111,8 +119,17 @@ func (s *Store) AcceptorKeys() (attest.Keyring, error) {
 	return ring, nil
 }
 
+// ReviewerKeys loads the internal LEAD reviewer keys.
+func (s *Store) ReviewerKeys() (attest.Keyring, error) {
+	ring, err := attest.LoadKeyring(s.ReviewerPath())
+	if err != nil {
+		return nil, fmt.Errorf("no reviewer key in %s; add one with `socair airlock trust add --reviewer <key.pub>`: %v", s.ReviewerPath(), err)
+	}
+	return ring, nil
+}
+
 // TrustAcceptor adds a public key to the acceptor keys. A key that signs
-// attestations is refused: one key may not both report and accept the gaps.
+// attestations or reviews LEADs is refused.
 func (s *Store) TrustAcceptor(pubPath string) (string, error) {
 	id, _, err := attest.LoadPublicKey(pubPath)
 	if err != nil {
@@ -120,6 +137,9 @@ func (s *Store) TrustAcceptor(pubPath string) (string, error) {
 	}
 	if _, err := os.Stat(filepath.Join(s.TrustPath(), id+".pub")); err == nil {
 		return "", fmt.Errorf("key %s already signs attestations here; an acceptor key must be a different key", attest.ShortID(id))
+	}
+	if _, err := os.Stat(filepath.Join(s.ReviewerPath(), id+".pub")); err == nil {
+		return "", fmt.Errorf("key %s is a reviewer key here; an acceptor key must be a different key", attest.ShortID(id))
 	}
 	b, err := os.ReadFile(pubPath)
 	if err != nil {
@@ -131,8 +151,33 @@ func (s *Store) TrustAcceptor(pubPath string) (string, error) {
 	return id, s.Record(Event{Action: ActionTrust, Outcome: OutcomeOK, Detail: "trusted acceptor key " + id})
 }
 
+// TrustReviewer adds a public key to the reviewer keys (<store>/reviewer-keys/).
+// A key that signs attestations or acceptances is refused so no one reviews
+// their own scan.
+func (s *Store) TrustReviewer(pubPath string) (string, error) {
+	id, _, err := attest.LoadPublicKey(pubPath)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(s.TrustPath(), id+".pub")); err == nil {
+		return "", fmt.Errorf("key %s already signs attestations here; a reviewer key must be a different key", attest.ShortID(id))
+	}
+	if _, err := os.Stat(filepath.Join(s.AcceptorPath(), id+".pub")); err == nil {
+		return "", fmt.Errorf("key %s is an acceptor key here; a reviewer key must be a different key", attest.ShortID(id))
+	}
+	b, err := os.ReadFile(pubPath)
+	if err != nil {
+		return "", err
+	}
+	if err := writeBytes(s.ReviewerPath(), filepath.Join(s.ReviewerPath(), id+".pub"), b); err != nil {
+		return "", err
+	}
+	return id, s.Record(Event{Action: ActionTrust, Outcome: OutcomeOK, Detail: "trusted reviewer key " + id})
+}
+
 // Trust adds a public key to the store's trust policy, stored under its key
-// id so the same key is never listed twice. An acceptor key is refused.
+// id so the same key is never listed twice. An acceptor or reviewer key is
+// refused.
 func (s *Store) Trust(pubPath string) (string, error) { return s.TrustAs(pubPath, "") }
 
 // TrustAs is Trust with the issuer name the store gives the key, replacing
@@ -145,6 +190,9 @@ func (s *Store) TrustAs(pubPath, issuer string) (string, error) {
 	}
 	if _, err := os.Stat(filepath.Join(s.AcceptorPath(), id+".pub")); err == nil {
 		return "", fmt.Errorf("key %s is an acceptor key here; a signing key must be a different key", attest.ShortID(id))
+	}
+	if _, err := os.Stat(filepath.Join(s.ReviewerPath(), id+".pub")); err == nil {
+		return "", fmt.Errorf("key %s is a reviewer key here; a signing key must be a different key", attest.ShortID(id))
 	}
 	b, err := os.ReadFile(pubPath)
 	if err != nil {

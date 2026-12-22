@@ -53,13 +53,13 @@ func keyCmd(args []string) error {
 // signCmd signs a report document into a DSSE attestation.
 func signCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptance", "acceptors", "attestation", "bom", "cyclonedx", "key", "out", "report", "store", "trusted"); err != nil {
+	if err := fs.allow("acceptance", "acceptors", "attestation", "bom", "cyclonedx", "key", "out", "report", "review", "reviewers", "store", "trusted"); err != nil {
 		return err
 	}
 	if fs.val("bom") != "" {
 		return signBOMCmd(fs)
 	}
-	if fs.val("acceptance") != "" {
+	if fs.val("acceptance") != "" || fs.val("review") != "" {
 		return reissueCmd(fs)
 	}
 	keyPath, in := fs.val("key"), fs.val("report")
@@ -101,7 +101,7 @@ func signCmd(args []string) error {
 // CycloneDX BOM instead (verifyBOMCmd).
 func verifyCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptors", "artifact", "bom", "cyclonedx", "store", "trusted"); err != nil {
+	if err := fs.allow("acceptors", "artifact", "bom", "cyclonedx", "reviewers", "store", "trusted"); err != nil {
 		return err
 	}
 	if fs.val("bom") != "" {
@@ -145,21 +145,38 @@ func verifyCmd(args []string) error {
 	fmt.Printf("verified: issued by %s (%s)\n  signed by key %s\n  artifact %s (%s)\n  promotion %s, %d check(s), document %s\n",
 		issuer, how, v.KeyID, v.SHA256, d.Artifact.FileName, d.PromotionAuthorization.State, len(d.Checks), d.Verification.DocumentHash)
 	if pa := d.PromotionAuthorization; pa.State == report.StateAuthorizedWithConditions {
-		switch {
-		case !pa.Signed():
-			fmt.Printf("  acceptance by %s is UNSIGNED (named at scan time); the airlock will not promote it\n", pa.AcceptedBy)
-		case fs.val("acceptors") == "" && fs.val("store") == "":
-			fmt.Printf("  acceptance by %s is signed; pass --acceptors <key.pub|dir> to verify it\n", pa.AcceptedBy)
-		default:
-			acceptors, err := trustedFor(fs, "acceptors", (*airlock.Store).AcceptorKeys)
-			if err != nil {
-				return err
+		if len(pa.AcceptedSurfaces) > 0 || pa.Signed() {
+			switch {
+			case !pa.Signed():
+				fmt.Printf("  acceptance by %s is UNSIGNED (named at scan time); the airlock will not promote it\n", pa.AcceptedBy)
+			case fs.val("acceptors") == "" && fs.val("store") == "":
+				fmt.Printf("  acceptance by %s is signed; pass --acceptors <key.pub|dir> to verify it\n", pa.AcceptedBy)
+			default:
+				acceptors, err := trustedFor(fs, "acceptors", (*airlock.Store).AcceptorKeys)
+				if err != nil {
+					return err
+				}
+				a, err := attest.VerifyAcceptance(v, acceptors, time.Now())
+				if err != nil {
+					return fmt.Errorf("%w: acceptance: %v", attest.ErrVerify, err)
+				}
+				fmt.Printf("  acceptance verified: %s, acceptor key %s, until %s, of %s\n", a.AcceptedBy, attest.ShortID(a.KeyID), a.Expires, report.RowNames(a.AcceptedSurfaces))
 			}
-			a, err := attest.VerifyAcceptance(v, acceptors, time.Now())
-			if err != nil {
-				return fmt.Errorf("%w: acceptance: %v", attest.ErrVerify, err)
+		}
+		if len(pa.ReviewedLeads) > 0 || pa.HasLeadReview() {
+			if fs.val("reviewers") == "" && fs.val("store") == "" {
+				fmt.Printf("  LEAD review by %s is signed; pass --reviewers <key.pub|dir> to verify it\n", pa.ReviewedBy)
+			} else {
+				reviewers, err := trustedFor(fs, "reviewers", (*airlock.Store).ReviewerKeys)
+				if err != nil {
+					return err
+				}
+				lr, err := attest.VerifyLeadReview(v, reviewers, time.Now())
+				if err != nil {
+					return fmt.Errorf("%w: LEAD review: %v", attest.ErrVerify, err)
+				}
+				fmt.Printf("  LEAD review verified: cleared by internal review by %s, reviewer key %s, until %s, of %s\n", lr.ReviewedBy, attest.ShortID(lr.KeyID), lr.Expires, report.RowNames(lr.ReviewedLeads))
 			}
-			fmt.Printf("  acceptance verified: %s, acceptor key %s, until %s, of %s\n", a.AcceptedBy, attest.ShortID(a.KeyID), a.Expires, report.RowNames(a.AcceptedSurfaces))
 		}
 	}
 	if fs.val("artifact") == "" {
@@ -185,17 +202,31 @@ func sha256File(path string) (string, error) {
 // authorized_with_conditions, carrying the acceptor's signed acceptance, and
 // signs it with the operator's key.
 func reissueCmd(fs *flagSet) error {
-	keyPath, in, accPath := fs.val("key"), fs.val("attestation"), fs.val("acceptance")
-	if keyPath == "" || in == "" {
-		return errors.New("usage: socair sign --key <key> --attestation <r.dsse.json> --acceptance <a.dsse.json> (--trusted <dir> --acceptors <dir> | --store <path>) [--out <path>]")
+	keyPath, in, accPath, revPath := fs.val("key"), fs.val("attestation"), fs.val("acceptance"), fs.val("review")
+	if keyPath == "" || in == "" || (accPath == "" && revPath == "") {
+		return errors.New("usage: socair sign --key <key> --attestation <r.dsse.json> [--acceptance <a.dsse.json>] [--review <lr.dsse.json>] (--trusted <dir> [--acceptors <dir>] [--reviewers <dir>] | --store <path>) [--out <path>]")
 	}
 	signers, err := trustedFor(fs, "trusted", (*airlock.Store).TrustedKeys)
 	if err != nil {
 		return err
 	}
-	acceptors, err := trustedFor(fs, "acceptors", (*airlock.Store).AcceptorKeys)
-	if err != nil {
-		return err
+	var acceptors, reviewers attest.Keyring
+	var rawAcc, rawRev []byte
+	if accPath != "" {
+		if acceptors, err = trustedFor(fs, "acceptors", (*airlock.Store).AcceptorKeys); err != nil {
+			return err
+		}
+		if rawAcc, err = os.ReadFile(accPath); err != nil {
+			return err
+		}
+	}
+	if revPath != "" {
+		if reviewers, err = trustedFor(fs, "reviewers", (*airlock.Store).ReviewerKeys); err != nil {
+			return err
+		}
+		if rawRev, err = os.ReadFile(revPath); err != nil {
+			return err
+		}
 	}
 	env, err := os.ReadFile(in)
 	if err != nil {
@@ -205,11 +236,7 @@ func reissueCmd(fs *flagSet) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(accPath)
-	if err != nil {
-		return err
-	}
-	d, err := attest.Conditional(v, raw, acceptors, time.Now())
+	d, err := attest.ConditionalWith(v, rawAcc, acceptors, rawRev, reviewers, time.Now())
 	if err != nil {
 		return err
 	}
@@ -229,8 +256,8 @@ func reissueCmd(fs *flagSet) error {
 		return err
 	}
 	pa := d.PromotionAuthorization
-	fmt.Printf("re-issued %s as authorized_with_conditions: %s accepted %s until %s\n  %s\n",
-		v.Document.Header.DocumentID, pa.AcceptedBy, report.RowNames(pa.AcceptedSurfaces), pa.AcceptanceExpires, dst)
+	fmt.Printf("re-issued %s as authorized_with_conditions: %s\n  %s\n",
+		v.Document.Header.DocumentID, pa.Conditions, dst)
 	return nil
 }
 
