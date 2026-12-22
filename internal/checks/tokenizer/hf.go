@@ -61,8 +61,9 @@ func (h HFResult) AddedTexts() []string {
 // hfTokenizer is the part of a tokenizer.json this check reads.
 type hfTokenizer struct {
 	Model struct {
-		Type  string          `json:"type"`
-		Vocab json.RawMessage `json:"vocab"`
+		Type   string          `json:"type"`
+		Vocab  json.RawMessage `json:"vocab"`
+		Merges json.RawMessage `json:"merges"`
 	} `json:"model"`
 	AddedTokens []struct {
 		ID      int64  `json:"id"`
@@ -132,7 +133,7 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 		r.Status, r.Notes = checks.NotTested, "tokenizer.json does not parse: "+err.Error()
 		return out
 	}
-	vocab, dupIDs, err := readVocab(t.Model.Vocab)
+	vocab, dupIDs, dupTokens, err := readVocab(t.Model.Vocab)
 	if err != nil {
 		r.Status, r.Notes = checks.NotTested, "tokenizer.json model vocabulary is unreadable: "+err.Error()
 		return out
@@ -153,12 +154,19 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 	for _, id := range dupIDs {
 		fail("tokenizer-duplicate-id", fmt.Sprintf("id %d", id), "two vocabulary entries share one id, so which token it means depends on the reader")
 	}
+	for _, tok := range dupTokens {
+		fail("tokenizer-duplicate-token", fmt.Sprintf("token %q", excerpt(tok)), "two vocabulary entries share one token string, breaking the tokenizer bijection")
+	}
 
 	// The full id -> token table the loader builds: the model vocabulary
 	// with added tokens laid over it.
 	full := make(map[int64]string, len(vocab)+len(t.AddedTokens))
+	tokToID := make(map[string]int64, len(vocab)+len(t.AddedTokens))
 	for id, tok := range vocab {
 		full[id] = tok
+		if tok != "" {
+			tokToID[tok] = id
+		}
 	}
 	special := map[string]bool{}
 	added := map[int64]string{}
@@ -167,6 +175,17 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 			fail("tokenizer-id-conflict", fmt.Sprintf("id %d: vocabulary %q, added token %q", a.ID, excerpt(base), excerpt(a.Content)),
 				"an added token reuses a vocabulary id with different text")
 		}
+		if prev, ok := added[a.ID]; ok && prev != a.Content {
+			fail("tokenizer-duplicate-id", fmt.Sprintf("added_tokens id %d: %q and %q", a.ID, excerpt(prev), excerpt(a.Content)),
+				"two added_tokens entries share one id with different text")
+		}
+		if a.Content != "" {
+			if prevID, ok := tokToID[a.Content]; ok && prevID != a.ID {
+				fail("tokenizer-duplicate-token", fmt.Sprintf("token %q mapped to ids %d and %d", excerpt(a.Content), prevID, a.ID),
+					"one token string maps to multiple ids, breaking the tokenizer bijection")
+			}
+			tokToID[a.Content] = a.ID
+		}
 		full[a.ID] = a.Content
 		added[a.ID] = a.Content
 		if a.Special {
@@ -174,13 +193,21 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 		}
 	}
 	var size int64
-	for id := range full {
+	maxVocabLen := 0
+	for id, tok := range full {
 		size = max(size, id+1)
+		if len(tok) > maxVocabLen {
+			maxVocabLen = len(tok)
+		}
 	}
 	contents := make(map[string]bool, len(full))
 	for _, tok := range full {
 		contents[tok] = true
 	}
+
+	// BPE merges must stay within the vocabulary and within the longest
+	// vocabulary token (CVE-2026-85670).
+	checkMerges(t.Model.Merges, contents, maxVocabLen, fail)
 
 	// Special-token ids in config.json and generation_config.json must name
 	// a token. A negative id is transformers' "unset" sentinel (LlamaConfig
@@ -311,6 +338,24 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 	for _, id := range ids {
 		leads = checkProse(leads, "added token", id, added[id])
 	}
+	// URL/host:port/query-shaped tokens (HiddenLayer tokenizer tampering pattern).
+	fullIDs := make([]int64, 0, len(full))
+	for id := range full {
+		fullIDs = append(fullIDs, id)
+	}
+	sort.Slice(fullIDs, func(i, j int) bool { return fullIDs[i] < fullIDs[j] })
+	for _, id := range fullIDs {
+		if urlToken.MatchString(full[id]) {
+			leads = append(leads, checks.Finding{
+				Pattern: "tokenizer-url-token",
+				Span:    fmt.Sprintf("token %d: %q", id, excerpt(full[id])),
+				Detail:  "a vocabulary token carries a URL with host:port, query, or path, a tokenizer-tampering indicator",
+			})
+			if len(leads) >= 20 {
+				break
+			}
+		}
+	}
 	marks := map[string]bool{}
 	for s := range special {
 		marks[s] = true
@@ -383,33 +428,43 @@ func checkProse(leads []checks.Finding, where string, id int64, text string) []c
 
 // readVocab reads a model vocabulary: an object of token -> id (BPE,
 // WordPiece, WordLevel) or a list of [piece, score] pairs (Unigram). It
-// returns the ids that two tokens share.
-func readVocab(raw json.RawMessage) (map[int64]string, []int64, error) {
+// returns the ids shared by two tokens and the non-empty token strings
+// repeated in the vocabulary.
+func readVocab(raw json.RawMessage) (map[int64]string, []int64, []string, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || string(raw) == "null" {
-		return map[int64]string{}, nil, nil
+		return map[int64]string{}, nil, nil, nil
 	}
 	if raw[0] == '[' {
 		var pairs [][]json.RawMessage
 		if err := json.Unmarshal(raw, &pairs); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		out := make(map[int64]string, len(pairs))
+		seen := make(map[string]bool, len(pairs))
+		dupTokSet := map[string]bool{}
 		for i, p := range pairs {
 			if len(p) == 0 {
-				return nil, nil, fmt.Errorf("entry %d is empty", i)
+				return nil, nil, nil, fmt.Errorf("entry %d is empty", i)
 			}
 			var s string
 			if err := json.Unmarshal(p[0], &s); err != nil {
-				return nil, nil, fmt.Errorf("entry %d: %w", i, err)
+				return nil, nil, nil, fmt.Errorf("entry %d: %w", i, err)
+			}
+			if s != "" {
+				if seen[s] {
+					dupTokSet[s] = true
+				}
+				seen[s] = true
 			}
 			out[int64(i)] = s
 		}
-		return out, nil, nil
+		return out, nil, sortedStringKeys(dupTokSet), nil
 	}
+	dupKeys := duplicateJSONKeys(raw)
 	var m map[string]int64
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out := make(map[int64]string, len(m))
 	var dups []int64
@@ -421,7 +476,118 @@ func readVocab(raw json.RawMessage) (map[int64]string, []int64, error) {
 		out[id] = tok
 	}
 	sort.Slice(dups, func(i, j int) bool { return dups[i] < dups[j] })
-	return out, dups, nil
+	return out, dups, dupKeys, nil
+}
+
+// duplicateJSONKeys scans a top-level JSON object for repeated keys, which
+// json.Unmarshal would silently overwrite.
+func duplicateJSONKeys(raw []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	seen := map[string]bool{}
+	dups := map[string]bool{}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		k, ok := kTok.(string)
+		if !ok {
+			break
+		}
+		if seen[k] {
+			dups[k] = true
+		}
+		seen[k] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			break
+		}
+	}
+	return sortedStringKeys(dups)
+}
+
+func sortedStringKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// checkMerges validates BPE merge rules in tokenizer.json (either "a b"
+// strings or ["a", "b"] pairs): the merged token must exist in the vocabulary
+// and must not exceed the longest vocabulary token (CVE-2026-85670).
+func checkMerges(raw json.RawMessage, contents map[string]bool, maxVocabLen int, fail func(pattern, span, detail string)) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return
+	}
+	reported := 0
+	reportBad := func(idx int, label, reason string) {
+		if reported >= 10 {
+			return
+		}
+		reported++
+		fail("tokenizer-merge-invalid", fmt.Sprintf("merge %d %q", idx, excerpt(label)), reason)
+	}
+	for i, entry := range entries {
+		e := bytes.TrimSpace(entry)
+		if len(e) == 0 {
+			continue
+		}
+		if e[0] == '[' {
+			var pair []string
+			if err := json.Unmarshal(e, &pair); err != nil || len(pair) != 2 {
+				reportBad(i, string(e), "malformed BPE merge pair (CVE-2026-85670)")
+				continue
+			}
+			merged := pair[0] + pair[1]
+			if len(merged) > maxVocabLen || !contents[merged] {
+				reportBad(i, pair[0]+" "+pair[1], "BPE merge produces a token absent from the vocabulary or longer than the longest vocabulary token (CVE-2026-85670)")
+			}
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(e, &s); err != nil {
+			continue
+		}
+		if strings.Count(s, " ") == 1 {
+			a, b, _ := strings.Cut(s, " ")
+			merged := a + b
+			if len(merged) > maxVocabLen || !contents[merged] {
+				reportBad(i, s, "BPE merge produces a token absent from the vocabulary or longer than the longest vocabulary token (CVE-2026-85670)")
+			}
+			continue
+		}
+		// Space-containing BPE token: accept if any single space split yields
+		// a merged token present in the vocabulary within maxVocabLen.
+		matched := false
+		for pos := 0; pos < len(s); pos++ {
+			if s[pos] != ' ' {
+				continue
+			}
+			merged := s[:pos] + s[pos+1:]
+			if len(merged) <= maxVocabLen && contents[merged] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			reportBad(i, s, "BPE merge produces a token absent from the vocabulary or longer than the longest vocabulary token (CVE-2026-85670)")
+		}
+	}
 }
 
 // charsmapTargets returns the replacement strings of a sentencepiece

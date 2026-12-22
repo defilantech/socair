@@ -23,8 +23,16 @@ import (
 const magic = "GGUF"
 
 // maxStringBytes caps a single metadata string so a malformed length cannot
-// drive an unbounded allocation.
-const maxStringBytes = 64 << 20
+// drive an unbounded allocation. maxKVs caps metadata key-value entries.
+// minKVEntryBytes and minTensorEntryBytes are the smallest valid on-disk sizes
+// of a KV pair (8-byte key length + 4-byte value type) and a tensor info
+// (8-byte name length + 4-byte ndims + 4-byte type + 8-byte offset).
+const (
+	maxStringBytes      = 64 << 20
+	maxKVs              = 1 << 20
+	minKVEntryBytes     = 12
+	minTensorEntryBytes = 24
+)
 
 // GGUF metadata value types.
 const (
@@ -260,7 +268,13 @@ func ReadHeader(path string) (*Manifest, error) {
 	if err := readHeader(cr, m); err != nil {
 		return nil, err
 	}
-	m.DataOffset = int64(alignUp(uint64(cr.n), m.Alignment))
+	if m.Alignment > 0 && m.Alignment&(m.Alignment-1) == 0 && m.Alignment <= maxAlignment {
+		if aligned, ok := alignUpChecked(uint64(cr.n), m.Alignment); ok && aligned <= math.MaxInt64 {
+			m.DataOffset = int64(aligned)
+			return m, nil
+		}
+	}
+	m.DataOffset = cr.n
 	return m, nil
 }
 
@@ -313,13 +327,25 @@ func readHeader(f io.Reader, m *Manifest) error {
 	if m.TensorCount, err = readU64(f); err != nil {
 		return fmt.Errorf("gguf: reading tensor count: %w", err)
 	}
+	if m.TensorCount > maxTensors {
+		return fmt.Errorf("gguf: tensor count %d is over the %d limit", m.TensorCount, maxTensors)
+	}
+	if rem := remainingBytes(f, m.SizeBytes); rem >= 0 && m.TensorCount > uint64(rem)/minTensorEntryBytes {
+		return fmt.Errorf("gguf: tensor count %d exceeds remaining %d bytes", m.TensorCount, rem)
+	}
 	if m.KVCount, err = readU64(f); err != nil {
 		return fmt.Errorf("gguf: reading kv count: %w", err)
+	}
+	if m.KVCount > maxKVs {
+		return fmt.Errorf("gguf: kv count %d is over the %d limit", m.KVCount, maxKVs)
+	}
+	if rem := remainingBytes(f, m.SizeBytes); rem >= 0 && m.KVCount > uint64(rem)/minKVEntryBytes {
+		return fmt.Errorf("gguf: kv count %d exceeds remaining %d bytes", m.KVCount, rem)
 	}
 
 	seen := make(map[string]bool)
 	for i := uint64(0); i < m.KVCount; i++ {
-		key, err := readString(f)
+		key, err := readStringBounded(f, m.SizeBytes)
 		if err != nil {
 			return fmt.Errorf("gguf: reading key %d: %w", i, err)
 		}
@@ -336,7 +362,7 @@ func readHeader(f io.Reader, m *Manifest) error {
 			continue
 		}
 		if name, ok := specialIDKey(key); ok && !seen[key] {
-			v, err := scanValue(f, vtype, true)
+			v, err := scanValueBounded(f, vtype, true, m.SizeBytes)
 			if err != nil {
 				return fmt.Errorf("gguf: reading value for %q: %w", key, err)
 			}
@@ -363,7 +389,7 @@ func readHeader(f io.Reader, m *Manifest) error {
 		if isHeadCount || isHeadCountKV {
 			isWanted = true
 		}
-		val, err := scanValue(f, vtype, isWanted)
+		val, err := scanValueBounded(f, vtype, isWanted, m.SizeBytes)
 		if err != nil {
 			return fmt.Errorf("gguf: reading value for %q: %w", key, err)
 		}
@@ -482,12 +508,32 @@ func asString(v any) string {
 	return ""
 }
 
+// remainingBytes returns how many bytes remain in the file when reading
+// through a countingReader with a known file size, or -1 when unbounded.
+func remainingBytes(f io.Reader, sizeBytes int64) int64 {
+	if sizeBytes <= 0 {
+		return -1
+	}
+	cr, ok := f.(*countingReader)
+	if !ok {
+		return -1
+	}
+	if cr.n >= sizeBytes {
+		return 0
+	}
+	return sizeBytes - cr.n
+}
+
 // scanValue reads a metadata value of type t. When capture is true it returns
 // the decoded string or uint32 value; otherwise it returns nil after skipping.
 func scanValue(f io.Reader, t uint32, capture bool) (any, error) {
+	return scanValueBounded(f, t, capture, 0)
+}
+
+func scanValueBounded(f io.Reader, t uint32, capture bool, sizeBytes int64) (any, error) {
 	switch t {
 	case typeString:
-		s, err := readString(f)
+		s, err := readStringBounded(f, sizeBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -504,7 +550,7 @@ func scanValue(f io.Reader, t uint32, capture bool) (any, error) {
 	case typeUint64, typeInt64, typeFloat64:
 		return readInt(f, 8, capture)
 	case typeArray:
-		return nil, skipArray(f)
+		return nil, skipArrayBounded(f, sizeBytes)
 	default:
 		return nil, fmt.Errorf("unknown metadata value type %d", t)
 	}
@@ -542,6 +588,10 @@ func asUint(v any) (uint32, bool) {
 }
 
 func skipArray(f io.Reader) error {
+	return skipArrayBounded(f, 0)
+}
+
+func skipArrayBounded(f io.Reader, sizeBytes int64) error {
 	elemType, err := readU32(f)
 	if err != nil {
 		return err
@@ -556,6 +606,7 @@ func skipArray(f io.Reader) error {
 	if err != nil {
 		return err
 	}
+	rem := remainingBytes(f, sizeBytes)
 	// Fixed-width elements are skipped in one bounded copy, not one read per
 	// element: a hostile header can declare billions of them. A count past the
 	// end of the file runs out of bytes and errors.
@@ -563,10 +614,16 @@ func skipArray(f io.Reader) error {
 		if count > uint64(math.MaxInt64)/uint64(w) {
 			return fmt.Errorf("array of %d elements of width %d overflows", count, w)
 		}
+		if rem >= 0 && count > uint64(rem)/uint64(w) {
+			return fmt.Errorf("array of %d elements of width %d exceeds remaining %d bytes", count, w, rem)
+		}
 		return skipN(f, int64(count)*int64(w))
 	}
+	if elemType == typeString && rem >= 0 && count > uint64(rem)/8 {
+		return fmt.Errorf("string array of %d elements exceeds remaining %d bytes", count, rem)
+	}
 	for i := uint64(0); i < count; i++ {
-		if _, err := scanValue(f, elemType, false); err != nil {
+		if _, err := scanValueBounded(f, elemType, false, sizeBytes); err != nil {
 			return err
 		}
 	}
@@ -615,12 +672,19 @@ func readU64(f io.Reader) (uint64, error) {
 }
 
 func readString(f io.Reader) (string, error) {
+	return readStringBounded(f, 0)
+}
+
+func readStringBounded(f io.Reader, sizeBytes int64) (string, error) {
 	n, err := readU64(f)
 	if err != nil {
 		return "", err
 	}
 	if n > maxStringBytes {
 		return "", fmt.Errorf("string length %d exceeds cap %d", n, maxStringBytes)
+	}
+	if rem := remainingBytes(f, sizeBytes); rem >= 0 && n > uint64(rem) {
+		return "", fmt.Errorf("string length %d exceeds remaining %d bytes", n, rem)
 	}
 	// Read what is actually there rather than allocating the declared length
 	// up front: a truncated header declaring a 64 MiB string must not cost

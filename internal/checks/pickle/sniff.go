@@ -63,6 +63,11 @@ func Sniff(path string) string {
 		if err == nil && zipHoldsPickle(f, fi.Size()) {
 			return "zip archive holding a pickle"
 		}
+	case compressedKind(head) != "":
+		ck := compressedKind(head)
+		if sniffCompressed(f, ck) {
+			return ck + "-compressed pickle stream"
+		}
 	}
 	return ""
 }

@@ -74,15 +74,19 @@ func readTokenizerArray(r io.Reader, key string, m *Manifest) error {
 	if count > maxVocab {
 		return fmt.Errorf("gguf: %s has %d elements, over the %d limit", key, count, maxVocab)
 	}
+	rem := remainingBytes(r, m.SizeBytes)
 	t := &m.Tokenizer
 	switch key {
 	case "tokenizer.ggml.tokens":
 		if elemType != typeString {
 			return fmt.Errorf("gguf: %s is not a string array", key)
 		}
+		if rem >= 0 && count > uint64(rem)/8 {
+			return fmt.Errorf("gguf: %s of %d tokens exceeds remaining %d bytes", key, count, rem)
+		}
 		t.Tokens = make([]string, 0, min(count, 1<<16))
 		for i := uint64(0); i < count; i++ {
-			s, err := readString(r)
+			s, err := readStringBounded(r, m.SizeBytes)
 			if err != nil {
 				return fmt.Errorf("gguf: reading token %d: %w", i, err)
 			}
@@ -93,6 +97,9 @@ func readTokenizerArray(r io.Reader, key string, m *Manifest) error {
 		w := fixedWidth(elemType)
 		if w != 4 {
 			return fmt.Errorf("gguf: %s is not a 32-bit integer array", key)
+		}
+		if rem >= 0 && count > uint64(rem)/4 {
+			return fmt.Errorf("gguf: %s of %d entries exceeds remaining %d bytes", key, count, rem)
 		}
 		t.TokenTypes = make([]int32, 0, min(count, 1<<16))
 		for i := uint64(0); i < count; i++ {
@@ -111,10 +118,16 @@ func readTokenizerArray(r io.Reader, key string, m *Manifest) error {
 		t.Merges = int64(count)
 	}
 	if w := fixedWidth(elemType); w > 0 {
+		if rem >= 0 && count > uint64(rem)/uint64(w) {
+			return fmt.Errorf("gguf: %s of %d elements exceeds remaining %d bytes", key, count, rem)
+		}
 		return skipN(r, int64(count)*int64(w))
 	}
+	if elemType == typeString && rem >= 0 && count > uint64(rem)/8 {
+		return fmt.Errorf("gguf: %s of %d strings exceeds remaining %d bytes", key, count, rem)
+	}
 	for i := uint64(0); i < count; i++ {
-		if _, err := scanValue(r, elemType, false); err != nil {
+		if _, err := scanValueBounded(r, elemType, false, m.SizeBytes); err != nil {
 			return err
 		}
 	}

@@ -11,6 +11,7 @@
 package inventory
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -46,6 +47,11 @@ type Options struct {
 	// listing to the caller, which grades it once with InspectRepo: a
 	// directory scan, whose files share one listing. RepoMirror is ignored.
 	ArtifactOnly bool
+	// ScanWeights streams tensor data regions of safetensors and GGUF files
+	// for validated executable, archive, or script structures across raw
+	// bytes, low-order byte lanes, and bit-planes 0-2. Off in header-only
+	// mode so header sweeps never stream gigabytes of weights.
+	ScanWeights bool
 }
 
 // payload patterns are high-confidence indicators of an embedded executable or
@@ -121,8 +127,49 @@ func archiveIn(head []byte) string {
 		return "zip"
 	case len(head) >= 3 && head[0] == 0x1f && head[1] == 0x8b && head[2] == 0x08:
 		return "gzip"
+	case bytes.HasPrefix(head, []byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c}):
+		return "7z"
+	case bytes.HasPrefix(head, []byte{0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00}):
+		return "xz"
+	case len(head) >= 4 && head[0] == 'B' && head[1] == 'Z' && head[2] == 'h' && head[3] >= '1' && head[3] <= '9':
+		return "bzip2"
+	case bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
+		return "zstd"
+	case bytes.HasPrefix(head, []byte{'R', 'a', 'r', '!', 0x1a, 0x07}):
+		return "rar"
+	case len(head) >= 262 && string(head[257:262]) == "ustar":
+		return "tar"
 	}
 	return ""
+}
+
+// isLlamafile reports whether a file is an Actually Portable Executable (APE)
+// llamafile bundle (code and weights, not weights alone).
+func isLlamafile(rel string, head []byte) bool {
+	if strings.EqualFold(filepath.Ext(rel), ".llamafile") {
+		return true
+	}
+	return bytes.HasPrefix(head, []byte("MZqFpD")) || bytes.HasPrefix(head, []byte("jartsr"))
+}
+
+// torchServeMAR inspects a ZIP file to see if it is a TorchServe .mar archive
+// (contains MAR-INF/MANIFEST.json) and returns any .py handler entries inside.
+func torchServeMAR(path string) (isMAR bool, pyHandlers []string) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return false, nil
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name == "MAR-INF/MANIFEST.json" {
+			isMAR = true
+		}
+		if strings.HasSuffix(strings.ToLower(f.Name), ".py") {
+			pyHandlers = append(pyHandlers, f.Name)
+		}
+	}
+	sort.Strings(pyHandlers)
+	return isMAR, pyHandlers
 }
 
 // Inspect runs the inventory check over an artifact and an optional repo
@@ -138,6 +185,7 @@ func Inspect(path string, opts Options) checks.Result {
 	// unscanned says why some values were not scanned; any keeps the row
 	// from passing.
 	var unscanned []string
+	var weightStart, weightEnd int64
 	switch {
 	case safetensors.IsSafetensors(path):
 		sm, err := safetensors.ReadHeader(path)
@@ -150,6 +198,9 @@ func Inspect(path string, opts Options) checks.Result {
 			values = append(values, v)
 		}
 		invNote = fmt.Sprintf("artifact: safetensors header, %d tensors, %d metadata keys", sm.TensorCount, len(sm.MetadataKeys))
+		if opts.ScanWeights && sm.DataBytes > 0 {
+			weightStart, weightEnd = sm.DataStart, sm.SizeBytes
+		}
 	case onnx.Sniff(path):
 		m, err := onnx.Read(path)
 		if err != nil {
@@ -214,6 +265,11 @@ func Inspect(path string, opts Options) checks.Result {
 		if inv.Truncated {
 			unscanned = append(unscanned, "The metadata inventory reached its cap, so some values were not scanned")
 		}
+		if opts.ScanWeights {
+			if gm, err := gguf.ReadHeader(path); err == nil && gm.SizeBytes > gm.DataOffset {
+				weightStart, weightEnd = gm.DataOffset, gm.SizeBytes
+			}
+		}
 	}
 
 	for _, s := range values {
@@ -238,9 +294,30 @@ func Inspect(path string, opts Options) checks.Result {
 			})
 		}
 	}
+	var weightLeads []checks.Finding
+	if opts.ScanWeights && weightEnd > weightStart {
+		ws, err := scanWeightBytes(path, weightStart, weightEnd)
+		if err != nil {
+			unscanned = append(unscanned, "tensor bytes could not be scanned: "+reason(err))
+		} else {
+			if len(ws.Fails) > 0 {
+				r.Findings = append(r.Findings, ws.Fails...)
+			}
+			weightLeads = ws.Leads
+			if len(ws.Fails) == 0 && len(ws.Leads) == 0 {
+				invNote += fmt.Sprintf("; tensor bytes scanned (%d bytes across raw, low-order byte lanes, and bit-planes 0-2)", ws.BytesScanned)
+			}
+		}
+	}
 	if len(r.Findings) > 0 {
 		r.Status = checks.Fail
-		r.Notes = fmt.Sprintf("%d embedded payload indicator(s) in artifact metadata (%s)", len(r.Findings), invNote)
+		r.Notes = fmt.Sprintf("%d embedded payload indicator(s) (%s)", len(r.Findings), invNote)
+		return r
+	}
+	if len(weightLeads) > 0 {
+		r.Status = checks.Lead
+		r.Findings = weightLeads
+		r.Notes = fmt.Sprintf("%d printable payload lead(s) in tensor bytes (%s). Needs review.", len(weightLeads), invNote)
 		return r
 	}
 
@@ -308,6 +385,7 @@ func kerasNote(m *keras.Model) string {
 type repoListing struct {
 	root           string
 	findings       []checks.Finding
+	leads          []checks.Finding
 	archives       []string // archives whose contents were not scanned
 	read           []string // archives another check read entry by entry, with what it read
 	unread         []string // entries that could not be read, with the reason
@@ -337,7 +415,11 @@ func (l repoListing) grade(r checks.Result, prefix string) checks.Result {
 	switch {
 	case len(l.findings) > 0:
 		r.Status = checks.Fail
-		r.Findings = l.findings
+		r.Findings = append(l.findings, l.leads...)
+		r.Notes = prefix + strings.Join(append([]string{l.note()}, unseen...), ". ")
+	case len(l.leads) > 0:
+		r.Status = checks.Lead
+		r.Findings = l.leads
 		r.Notes = prefix + strings.Join(append([]string{l.note()}, unseen...), ". ")
 	case l.files == 0 && len(l.unread) == 0:
 		r.Status = checks.NotTested
@@ -400,6 +482,10 @@ func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, err
 			return nil
 		}
 		l.files++
+		if isLlamafile(rel, head) {
+			l.archives = append(l.archives, fmt.Sprintf("%s (llamafile: code and weights, not weights alone)", rel))
+			return nil
+		}
 		if kind := executableIn(head); kind != "" {
 			l.findings = append(l.findings, checks.Finding{
 				Pattern: "repo-binary",
@@ -409,6 +495,19 @@ func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, err
 			return nil
 		}
 		if kind := archiveIn(head); kind != "" {
+			if kind == "zip" && (strings.EqualFold(filepath.Ext(rel), ".mar") || strings.Contains(string(head), "MAR-INF/")) {
+				if isMAR, handlers := torchServeMAR(path); isMAR {
+					if len(handlers) > 0 {
+						l.leads = append(l.leads, checks.Finding{
+							Pattern: "torchserve-mar-handler",
+							Span:    fmt.Sprintf("%s (%s)", rel, strings.Join(handlers, ", ")),
+							Detail:  "TorchServe .mar archive carries Python handler code (code and weights, not weights alone)",
+						})
+					}
+					l.archives = append(l.archives, fmt.Sprintf("%s (TorchServe .mar: code and weights, not weights alone)", rel))
+					return nil
+				}
+			}
 			a, ok := read[filepath.ToSlash(rel)]
 			switch {
 			case !ok || kind != "zip":

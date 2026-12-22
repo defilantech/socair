@@ -20,7 +20,7 @@ import (
 // safetensors, ONNX, OpenVINO IR, HDF5, Keras), and the tensor fingerprints
 // the Tensor reference row compares. A change here can change a verdict, so
 // it must be visible in CheckSetVersion.
-var ruleRoots = []string{"../checks", "../gguf", "../safetensors", "../onnx", "../openvino", "../hdf5", "../keras", "../tensors"}
+var ruleRoots = []string{"../checks", "../gguf", "../safetensors", "../onnx", "../openvino", "../hdf5", "../keras", "../savedmodel", "../tensors"}
 
 // changelog records every check-set version and the rule fingerprints it
 // covers.

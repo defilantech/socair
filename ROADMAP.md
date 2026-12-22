@@ -61,29 +61,30 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
   ([#86](https://github.com/defilantech/socair/issues/86)), with a private
   Sigstore or public keyless, beside today's offline keys, which stay the
   default.
-- **Ollama models** ([#76](https://github.com/defilantech/socair/issues/76)):
-  resolve a model from its manifest and blobs and scan its template layer.
+- **Ollama models** (shipped in v0.1.0-rc.10, [#76](https://github.com/defilantech/socair/issues/76), [#342](https://github.com/defilantech/socair/pull/342)):
+  resolve a model from its manifest and blobs and scan its Go template and system layers.
 - **Internal LEAD review**
   ([#158](https://github.com/defilantech/socair/issues/158)): an organization
   clears a LEAD with a signed review by a named person. It shows as a
   condition, never as a PASS.
-- **Weight-level analysis:** reading tensor data and dequantizing GGUF, then
-  checking a model's lineage against a signed feed
-  ([#162](https://github.com/defilantech/socair/issues/162)); an exact diff
-  against the base model to check claims such as "adapter-only"
-  ([#163](https://github.com/defilantech/socair/issues/163)); and fully
-  validated payload structures hidden in tensor bytes
-  ([#164](https://github.com/defilantech/socair/issues/164)).
+- **Weight-level analysis:** GGUF dequantization and cross-format spectral
+  residual lineage shipped in v0.1.0-rc.10 ([#339](https://github.com/defilantech/socair/pull/339)),
+  and validated-structure payload scanning inside tensor bytes
+  ([#164](https://github.com/defilantech/socair/issues/164)) is implemented
+  in `tier1/0.17`. Still open: compact lineage fingerprints inside the signed
+  feed ([#162](https://github.com/defilantech/socair/issues/162)) and an exact
+  diff against the base model to check claims such as "adapter-only"
+  ([#163](https://github.com/defilantech/socair/issues/163)).
 - **More formats** ([#165](https://github.com/defilantech/socair/issues/165)):
-  config-as-code, joblib, TensorFlow SavedModel, and others. ONNX is read
-  ([#264](https://github.com/defilantech/socair/issues/264),
-  [onnx.md](docs/onnx.md)), and so are OpenVINO IR
-  ([#268](https://github.com/defilantech/socair/issues/268),
-  [openvino.md](docs/openvino.md)) and Keras
-  ([#269](https://github.com/defilantech/socair/issues/269),
-  [keras.md](docs/keras.md)).
+  ONNX ([onnx.md](docs/onnx.md)), OpenVINO IR ([openvino.md](docs/openvino.md)),
+  and Keras ([keras.md](docs/keras.md)) shipped in v0.1.0-rc.5; config-as-code
+  (Hydra/NeMo/Lightning/YAML), compressed joblib checkpoints, TensorFlow
+  SavedModel, compressed wrappers, loader scripts, and TorchServe `.mar` /
+  llamafile classification are implemented in `tier1/0.17`.
 - **Reader hardening** against the bug classes other model loaders have had
-  CVEs for ([#166](https://github.com/defilantech/socair/issues/166)).
+  CVEs for, plus reference-free tokenizer integrity
+  ([#166](https://github.com/defilantech/socair/issues/166)): implemented in
+  `tier1/0.17`.
 - **Windows release binaries**
   ([#191](https://github.com/defilantech/socair/issues/191)).
 

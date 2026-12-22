@@ -76,7 +76,7 @@ func hfTokens(raw []byte) ([]string, error) {
 	if err := json.Unmarshal(raw, &t); err != nil {
 		return nil, fmt.Errorf("tokenizer.json does not parse: %w", err)
 	}
-	vocab, _, err := readVocab(t.Model.Vocab)
+	vocab, _, _, err := readVocab(t.Model.Vocab)
 	if err != nil {
 		return nil, err
 	}

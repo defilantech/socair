@@ -64,10 +64,13 @@ type File struct {
 	Role   string
 }
 
-// Excluded names a path left out of the scan, and why.
+// Excluded names a path left out of the scan, and why. Escape is true when
+// a symlink target leaves both the model directory and its Hugging Face cache
+// blobs directory: callers surface that as a FAIL and never copy the target.
 type Excluded struct {
 	Path   string
 	Reason string
+	Escape bool
 }
 
 // skipDirs are tool metadata, not model files: nothing a loader reads.
@@ -251,16 +254,53 @@ func isDir(dir string) error {
 	return nil
 }
 
+// withinDir reports whether target lies inside base (or equals base). Both
+// paths must be cleaned and symlink-resolved.
+func withinDir(base, target string) bool {
+	if base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// hfBlobsDir returns the sibling blobs/ directory when realDir is a Hugging
+// Face cache snapshot (<cache>/snapshots/<revision>), or empty otherwise.
+func hfBlobsDir(realDir string) string {
+	snapshotsDir := filepath.Dir(realDir)
+	if filepath.Base(snapshotsDir) != "snapshots" {
+		return ""
+	}
+	candidate := filepath.Join(filepath.Dir(snapshotsDir), "blobs")
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return ""
+	}
+	st, err := os.Stat(resolved)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	return resolved
+}
+
 // walk visits every file under dir in the scan's rules, calling read for
 // each to get its digest and size, and returns the files sorted by path.
 func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File, []Excluded, error) {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	blobsDir := hfBlobsDir(realDir)
 	adapter := false
 	if st, err := os.Stat(filepath.Join(dir, "adapter_config.json")); err == nil && st.Mode().IsRegular() {
 		adapter = true
 	}
 	var files []File
 	var excluded []Excluded
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -274,13 +314,28 @@ func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			if why, ok := skipDirs[d.Name()]; ok {
-				excluded = append(excluded, Excluded{rel + "/", why})
+				excluded = append(excluded, Excluded{Path: rel + "/", Reason: why})
 				return fs.SkipDir
 			}
 			return nil
 		}
 		if !utf8.ValidString(rel) || strings.ContainsAny(rel, "\n\r") {
 			return fmt.Errorf("file name %q cannot be named in a manifest", rel)
+		}
+		var symlinkEscape bool
+		if d.Type()&fs.ModeSymlink != 0 {
+			realTarget, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				var pe *fs.PathError
+				if errors.As(err, &pe) {
+					err = pe.Err
+				}
+				excluded = append(excluded, Excluded{Path: rel, Reason: "unreadable: " + err.Error()})
+				return nil
+			}
+			if !withinDir(realDir, realTarget) && !withinDir(blobsDir, realTarget) {
+				symlinkEscape = true
+			}
 		}
 		st, err := os.Stat(p) // follows symlinks
 		if err != nil {
@@ -290,15 +345,27 @@ func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File
 			if errors.As(err, &pe) {
 				err = pe.Err
 			}
-			excluded = append(excluded, Excluded{rel, "unreadable: " + err.Error()})
+			excluded = append(excluded, Excluded{Path: rel, Reason: "unreadable: " + err.Error()})
 			return nil
 		}
 		if st.IsDir() {
-			excluded = append(excluded, Excluded{rel + "/", "symlinked directory, not followed"})
+			reason := "symlinked directory, not followed"
+			if symlinkEscape {
+				reason = "symlinked directory, not followed (target escapes the model directory and Hugging Face cache blobs)"
+			}
+			excluded = append(excluded, Excluded{Path: rel + "/", Reason: reason, Escape: symlinkEscape})
+			return nil
+		}
+		if symlinkEscape {
+			excluded = append(excluded, Excluded{
+				Path:   rel,
+				Reason: "symlink target escapes the model directory and Hugging Face cache blobs",
+				Escape: true,
+			})
 			return nil
 		}
 		if !st.Mode().IsRegular() {
-			excluded = append(excluded, Excluded{rel, "not a regular file"})
+			excluded = append(excluded, Excluded{Path: rel, Reason: "not a regular file"})
 			return nil
 		}
 		if len(files) >= MaxFiles {
