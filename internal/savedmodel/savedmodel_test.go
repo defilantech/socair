@@ -9,7 +9,7 @@ import (
 
 func pbVarint(field uint64, v uint64) []byte {
 	var out []byte
-	out = binary.AppendUvarint(out, (field<<3)|0)
+	out = binary.AppendUvarint(out, field<<3)
 	out = binary.AppendUvarint(out, v)
 	return out
 }

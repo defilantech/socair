@@ -1174,7 +1174,7 @@ func Cases() []Case {
 func benchSavedModel(op, restorePrefix string) []byte {
 	pbV := func(field, v uint64) []byte {
 		var b []byte
-		b = binary.AppendUvarint(b, (field<<3)|0)
+		b = binary.AppendUvarint(b, field<<3)
 		return binary.AppendUvarint(b, v)
 	}
 	pbB := func(field uint64, body []byte) []byte {

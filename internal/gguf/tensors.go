@@ -183,11 +183,6 @@ func alignUpChecked(n, a uint64) (uint64, bool) {
 	return sum, true
 }
 
-func alignUp(n, a uint64) uint64 {
-	v, _ := alignUpChecked(n, a)
-	return v
-}
-
 // Layout is the verdict on a GGUF's tensor table.
 type Layout struct {
 	// Violations are positive evidence the table does not describe the file:
