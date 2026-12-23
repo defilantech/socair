@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -222,11 +223,15 @@ func TestKeyFileHygiene(t *testing.T) {
 	if _, err := GenerateKey(prefix); err == nil {
 		t.Fatal("GenerateKey must not overwrite an existing key")
 	}
-	if err := os.Chmod(prefix+".key", 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadPrivateKey(prefix + ".key"); err == nil || !strings.Contains(err.Error(), "readable by other users") {
-		t.Fatalf("a world-readable private key must be refused, got %v", err)
+	if runtime.GOOS != "windows" {
+		// On Windows, os.Chmod only toggles the read-only attribute and does
+		// not change the DACL; Windows ACL rejection is tested in TestWindowsKeyACL.
+		if err := os.Chmod(prefix+".key", 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadPrivateKey(prefix + ".key"); err == nil || !strings.Contains(err.Error(), "readable by other users") {
+			t.Fatalf("a world-readable private key must be refused, got %v", err)
+		}
 	}
 	if _, err := LoadKeyring(t.TempDir()); err == nil {
 		t.Fatal("an empty keyring must be an error")

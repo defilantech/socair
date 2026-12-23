@@ -53,8 +53,9 @@ next version, not by re-tagging.
    and run that built it, and the tag as its source ref.
 
 4. The tag starts `release.yml`, which:
-   - builds `socair` and `socair-sigstore` for linux and darwin, amd64 and
-     arm64, with `scripts/build-release.sh` (vendored modules, no network,
+   - builds `socair` and `socair-sigstore` for linux (amd64, arm64), darwin
+     (amd64, arm64), and windows (amd64, `.exe`), with
+     `scripts/build-release.sh` (vendored modules, no network,
      no cgo, `-trimpath`, an empty build id, Go `GO_VERSION` from the
      workflow), stamping the version into the binaries and so into every
      report's `tool_versions`;

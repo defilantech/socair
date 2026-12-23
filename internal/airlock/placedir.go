@@ -88,8 +88,13 @@ func replaceDir(src, dst, tmp string) error {
 // removeTree deletes a tree whose files and directories may be read-only.
 func removeTree(p string) {
 	_ = filepath.Walk(p, func(path string, info os.FileInfo, err error) error {
-		if err == nil && info.IsDir() {
+		if err != nil {
+			return nil
+		}
+		if info.IsDir() {
 			_ = os.Chmod(path, 0o700)
+		} else {
+			_ = os.Chmod(path, 0o600)
 		}
 		return nil
 	})

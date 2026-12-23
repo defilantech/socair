@@ -170,7 +170,7 @@ func Snapshot(dir, tmpRoot string) (string, []File, []Excluded, func(), error) {
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("create scan snapshot directory (set SOCAIR_SCAN_TMP to a volume with room): %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(snap) }
+	cleanup := func() { removeWritable(snap) }
 	files, excluded, err := walk(dir, func(src, rel string) (string, int64, error) {
 		sum, n, err := copyHashed(src, filepath.Join(snap, filepath.FromSlash(rel)))
 		if err != nil {
@@ -400,6 +400,23 @@ func hashFile(src, _ string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func removeWritable(root string) {
+	// On Windows, os.Chmod(file, 0400) sets the read-only attribute, which
+	// prevents os.RemoveAll from deleting the file until cleared.
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(root)
 }
 
 func copyHashed(src, dst string) (string, int64, error) {

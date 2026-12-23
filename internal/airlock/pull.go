@@ -360,7 +360,9 @@ func newStallReader(r io.Reader, budget time.Duration, cancel context.CancelFunc
 
 func (s *stallReader) Read(b []byte) (int, error) {
 	n, err := s.r.Read(b)
-	if n > 0 {
+	if err != nil {
+		s.timer.Stop()
+	} else if n > 0 {
 		s.timer.Reset(s.budget)
 	}
 	return n, err

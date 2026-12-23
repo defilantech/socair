@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -524,7 +525,11 @@ func TestOpenBeneathStaysInTheEntry(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("../../../../../../../../"+strings.TrimPrefix(outside, "/"), filepath.Join(dir, "relative")); err != nil {
+	relOutside, err := filepath.Rel(dir, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relOutside, filepath.Join(dir, "relative")); err != nil {
 		t.Fatal(err)
 	}
 	root, err := os.OpenRoot(dir)
@@ -816,7 +821,13 @@ func storeSnapshot(t *testing.T, s *Store) string {
 		if err != nil {
 			return err
 		}
-		line := fmt.Sprintf("%s %v %d %s", strings.TrimPrefix(p, s.Root), fi.Mode(), fi.Size(), fi.ModTime().Format(time.RFC3339Nano))
+		// On Windows NTFS, directory modification times flush asynchronously
+		// after fixture setup; still verify every directory exists and every
+		// regular file's mode, size, mtime, and SHA-256 are unchanged.
+		line := fmt.Sprintf("%s %v %d", strings.TrimPrefix(p, s.Root), fi.Mode(), fi.Size())
+		if !fi.IsDir() || runtime.GOOS != "windows" {
+			line += " " + fi.ModTime().Format(time.RFC3339Nano)
+		}
 		if fi.Mode().IsRegular() {
 			b, err := os.ReadFile(p)
 			if err != nil {

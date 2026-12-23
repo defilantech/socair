@@ -466,6 +466,7 @@ func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, err
 
 	err = filepath.WalkDir(resolved, func(path string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(resolved, path)
+		rel = filepath.ToSlash(rel)
 		if err != nil {
 			if path == resolved {
 				return err
@@ -604,7 +605,7 @@ func UnparsedFormats(root, artifactName string) ([]string, error) {
 		}
 		if f, ok := unparsedExt[strings.ToLower(filepath.Ext(path))]; ok {
 			rel, _ := filepath.Rel(root, path)
-			byFormat[f] = append(byFormat[f], rel)
+			byFormat[f] = append(byFormat[f], filepath.ToSlash(rel))
 		}
 		return nil
 	})

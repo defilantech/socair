@@ -3,7 +3,8 @@
 #
 #   scripts/build-release.sh [--check] <version> <outdir>
 #
-# Builds socair and socair-sigstore for linux and darwin, amd64 and arm64,
+# Builds socair and socair-sigstore for linux (amd64/arm64), darwin
+# (amd64/arm64), and windows (amd64),
 # from vendored modules with no network, no cgo, -trimpath, and an empty
 # build id, stamping <version> into both, and the browser preview
 # (docs/preview.md): the engine for js/wasm, Go's wasm_exec.js loader for it,
@@ -30,7 +31,7 @@ if [[ ! "$version" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]]; then
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-targets=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64)
+targets=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64)
 
 # The toolchain is resolved first, as the caller's environment selects it
 # (GOTOOLCHAIN), and then used directly. The builds below run with an empty
@@ -50,13 +51,14 @@ build() {
 	local dir="$1" cache="$2"
 	mkdir -p "$dir"
 	for t in "${targets[@]}"; do
-		local os="${t%/*}" arch="${t#*/}"
+		local os="${t%/*}" arch="${t#*/}" ext=""
+		if [[ "$os" == "windows" ]]; then ext=".exe"; fi
 		(cd "$root" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOFLAGS=-mod=vendor GOCACHE="$cache" GOMODCACHE="$cache/mod" GOPROXY=off GOTOOLCHAIN=local \
 			"$gobin" build -trimpath -ldflags "-s -w -buildid= -X github.com/defilantech/socair/internal/engine.Version=$version" \
-			-o "$dir/socair_${version}_${os}_${arch}" ./cmd/socair)
+			-o "$dir/socair_${version}_${os}_${arch}${ext}" ./cmd/socair)
 		(cd "$root/tools/socair-sigstore" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOFLAGS=-mod=vendor GOCACHE="$cache" GOMODCACHE="$cache/mod" GOPROXY=off GOTOOLCHAIN=local \
 			"$gobin" build -trimpath -ldflags "-s -w -buildid= -X main.version=$version" \
-			-o "$dir/socair-sigstore_${version}_${os}_${arch}" .)
+			-o "$dir/socair-sigstore_${version}_${os}_${arch}${ext}" .)
 	done
 	(cd "$root" && CGO_ENABLED=0 GOOS=js GOARCH=wasm GOFLAGS=-mod=vendor GOCACHE="$cache" GOMODCACHE="$cache/mod" GOPROXY=off GOTOOLCHAIN=local \
 		"$gobin" build -trimpath -ldflags "-s -w -buildid= -X github.com/defilantech/socair/internal/engine.Version=$version" \

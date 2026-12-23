@@ -124,6 +124,10 @@ func GenerateNamedKey(prefix, issuer string) (id string, err error) {
 	if err := writeNew(prefix+".key", privPEM, 0o600); err != nil {
 		return "", err
 	}
+	if err := restrictPrivateKey(prefix + ".key"); err != nil {
+		_ = os.Remove(prefix + ".key")
+		return "", err
+	}
 	if err := writeNew(prefix+".pub", pubPEM, 0o644); err != nil {
 		_ = os.Remove(prefix + ".key")
 		return "", err
@@ -150,13 +154,8 @@ func LoadPrivateKey(path string) (*PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		// A public key handed over by mistake is readable by design: name
-		// the mistake, rather than ask for a chmod that cannot help.
-		if isPublicKeyFile(path) {
-			return nil, errPublicKeyGiven(path)
-		}
-		return nil, fmt.Errorf("private key %s is readable by other users (mode %v); chmod 600 it", path, fi.Mode().Perm())
+	if err := checkPrivateKeyPermissions(path, fi); err != nil {
+		return nil, err
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

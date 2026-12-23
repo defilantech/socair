@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -114,6 +115,9 @@ func TestEmptyAndUnnameableDirectoriesAreRefused(t *testing.T) {
 	if _, _, _, _, err := Snapshot(t.TempDir(), t.TempDir()); err == nil {
 		t.Error("an empty directory is not a model")
 	}
+	if runtime.GOOS == "windows" {
+		return // NTFS rejects control characters including newline in filenames
+	}
 	dir := t.TempDir()
 	write(t, dir, "a\nb", "x")
 	if _, _, err := Hash(dir); err == nil {
@@ -212,5 +216,46 @@ func TestDownloadMetadataFollowsTheWalk(t *testing.T) {
 		if !ok && want == "" && !read[p] && !strings.HasPrefix(p, ".git/") && !strings.HasPrefix(p, "__pycache__/") {
 			t.Errorf("%s: the walk did not read it, for no reason the test expects", p)
 		}
+	}
+}
+
+// TestDigestIdenticalAcrossOSes pins the canonical socair.modeldir/v1 subject
+// digest for a nested model directory so Linux, macOS, and Windows produce the
+// exact same digest ("/"-separated relative paths).
+func TestDigestIdenticalAcrossOSes(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "config.json", "{\"model_type\":\"llama\"}\n")
+	write(t, dir, "sub/nested.txt", "hello world\n")
+	write(t, dir, "weights/shard-01.safetensors", "bytes-01")
+
+	gotHash, files, err := Hash(dir)
+	if err != nil {
+		t.Fatalf("Hash: %v", err)
+	}
+	wantPaths := []string{"config.json", "sub/nested.txt", "weights/shard-01.safetensors"}
+	if len(files) != len(wantPaths) {
+		t.Fatalf("got %d files, want %d", len(files), len(wantPaths))
+	}
+	for i, want := range wantPaths {
+		if files[i].Path != want {
+			t.Errorf("file[%d].Path = %q, want %q", i, files[i].Path, want)
+		}
+	}
+	// Expected canonical manifest:
+	//   socair.modeldir/v1\n
+	//   <sha256(config.json)> 23 config.json\n
+	//   <sha256(sub/nested.txt)> 12 sub/nested.txt\n
+	//   <sha256(weights/shard-01.safetensors)> 8 weights/shard-01.safetensors\n
+	const pinnedDigest = "ff46cca0a33d10b5176ae554b5bc6df102eaf53a42b9e6a833361e4839ba67ea"
+	snap, snapFiles, _, cleanup, err := Snapshot(dir, "")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	defer cleanup()
+	if snapDigest := Digest(snapFiles); snapDigest != gotHash {
+		t.Fatalf("Snapshot digest %s != Hash digest %s", snapDigest, gotHash)
+	}
+	if gotHash != pinnedDigest {
+		t.Fatalf("cross-OS manifest digest = %s, want %s (snap=%s)", gotHash, pinnedDigest, snap)
 	}
 }

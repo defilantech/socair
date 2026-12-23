@@ -84,8 +84,10 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
   CVEs for, plus reference-free tokenizer integrity
   ([#166](https://github.com/defilantech/socair/issues/166)): implemented in
   `tier1/0.17`.
-- **Windows release binaries**
-  ([#191](https://github.com/defilantech/socair/issues/191)).
+- **Windows release binaries** (implemented, [#191](https://github.com/defilantech/socair/issues/191)):
+  reproducible `windows/amd64` `.exe` binaries for `socair` and
+  `socair-sigstore`, Windows ACL private-key checks, `GetDiskFreeSpaceExW`,
+  `LockFileEx`, and a `windows-latest` CI job.
 
 ## Tier 2: checks that run the model
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/defilantech/socair/internal/checks/tokenizer"
@@ -178,23 +179,24 @@ func TestReportErrorsNameNoHostPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	enoent := syscall.ENOENT.Error()
 	cases := []struct {
 		name, path string
 		env        map[string]string
 		row, want  string
 	}{
 		{"missing denylist", single, map[string]string{"SOCAIR_DENYLIST": filepath.Join(inputs, "absent.txt")},
-			"Known-bad hash match", "could not read denylist absent.txt: no such file or directory"},
+			"Known-bad hash match", "could not read denylist absent.txt: " + enoent},
 		{"refused denylist", single, map[string]string{"SOCAIR_DENYLIST": garbage},
 			"Known-bad hash match", "could not read denylist refused.txt (sha256 " + sha("garbage\n") + "): line 1"},
 		{"missing provenance manifest", single, map[string]string{"SOCAIR_PROVENANCE": filepath.Join(inputs, "absent.json")},
-			"Hash, provenance, lineage", "could not read provenance manifest absent.json: no such file or directory"},
+			"Hash, provenance, lineage", "could not read provenance manifest absent.json: " + enoent},
 		{"missing repo mirror", single, map[string]string{"SOCAIR_REPO_MIRROR": filepath.Join(inputs, "absent-mirror")},
-			"File inventory and payloads", "Could not read repo mirror absent-mirror: no such file or directory"},
+			"File inventory and payloads", "Could not read repo mirror absent-mirror: " + enoent},
 		{"repo mirror that is a file", single, map[string]string{"SOCAIR_REPO_MIRROR": notDir},
 			"File inventory and payloads", "Could not read repo mirror mirror-file: not a directory"},
 		{"dangling symlink in a model directory", dangling, nil,
-			"", "pytorch_model.bin: excluded (unreadable: no such file or directory)"},
+			"", "pytorch_model.bin: excluded (unreadable: " + enoent + ")"},
 	}
 	for _, c := range cases {
 		for _, k := range []string{"SOCAIR_DENYLIST", "SOCAIR_PROVENANCE", "SOCAIR_REPO_MIRROR"} {
