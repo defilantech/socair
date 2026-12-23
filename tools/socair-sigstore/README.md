@@ -1,8 +1,10 @@
 # socair-sigstore
 
-The optional keyless verifier for Socair. It verifies OpenSSF Model Signing
-(OMS) signatures made keylessly with Sigstore (a Fulcio certificate and a
-Rekor transparency-log entry), offline, against a trust root you supply.
+The optional Sigstore keyless signing and verification helper for Socair. It
+verifies OpenSSF Model Signing (OMS) publisher signatures and Socair
+attestation bundles offline against a trust root and identity policy, and signs
+Socair attestations in optional private or public keyless Sigstore modes
+(`socair sign --sigstore <private|public>`, `docs/sigstore-signing.md`).
 
 It is a separate Go module, built and shipped apart from `socair`, so the
 scanner's default build keeps its four vendored dependencies; this one carries
@@ -63,11 +65,24 @@ files itself.
 
 ## Protocol
 
-One JSON request on stdin, one JSON verdict on stdout:
+One JSON request on stdin, one JSON response on stdout:
+
+Verify (default when `"action"` is omitted or `"verify"`):
 
 ```
-{"bundle": "<base64>", "trusted_root": "<path>", "identities": [{"issuer": "...", "san": "..."}]}
+{"action": "verify", "bundle": "<base64>", "trusted_root": "<path>", "identities": [{"issuer": "...", "san": "..."}], "require_tlog": true}
 {"state": "verified" | "invalid" | "unverified", "signer": "<subject> (<issuer>)", "detail": "..."}
+```
+
+`require_tlog` defaults to `true` and requires a verified transparency-log
+inclusion proof; set it to `false` only for private Sigstore deployments using
+an RFC 3161 Timestamp Authority without Rekor.
+
+Sign (`"action": "sign"`):
+
+```
+{"action": "sign", "mode": "public" | "private", "payload_type": "application/vnd.in-toto+json", "payload": "<base64>", "oidc_token": "<jwt>", "fulcio_url": "...", "rekor_url": "...", "tsa_url": "...", "trusted_root": "<optional path>", "skip_tlog": false}
+{"bundle": "<base64 Sigstore v0.3 bundle>", "signer": "<subject> (<issuer>)"}
 ```
 
 A malformed request exits 2 with the reason on stderr.

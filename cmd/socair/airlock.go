@@ -255,13 +255,37 @@ func airlockRecheck(args []string) error {
 }
 
 func airlockTrust(args []string) error {
-	const usage = "usage: socair airlock trust add [--acceptor | --reviewer] <key.pub> [--name <issuer>] [--store <path>]"
+	const usage = "usage: socair airlock trust add [--acceptor | --reviewer] <key.pub> [--name <issuer>] [--store <path>]\n" +
+		"       socair airlock trust add --identity --issuer <url> --subject <san> [--trusted-root <trusted_root.json>] [--allow-no-tlog] [--store <path>]"
 	if len(args) == 0 || args[0] != "add" {
 		return errors.New(usage)
 	}
 	fs := parseFlags(args[1:])
-	if err := fs.allow("acceptor", "name", "reviewer", "store"); err != nil {
+	if err := fs.allow("acceptor", "allow-no-tlog", "identity", "issuer", "name", "reviewer", "store", "subject", "trusted-root"); err != nil {
 		return err
+	}
+	if fs.has("identity") {
+		if fs.has("acceptor") || fs.has("reviewer") || len(fs.pos) > 0 {
+			return errors.New(usage)
+		}
+		issuer, subject := fs.val("issuer"), fs.val("subject")
+		if issuer == "" || subject == "" || issuer == "true" || subject == "true" {
+			return errors.New(usage)
+		}
+		s, err := airlock.Open(storeRoot(fs))
+		if err != nil {
+			return err
+		}
+		var reqTlog *bool
+		if fs.has("allow-no-tlog") {
+			v := false
+			reqTlog = &v
+		}
+		if err := s.TrustIdentity(issuer, subject, fs.val("trusted-root"), reqTlog); err != nil {
+			return err
+		}
+		fmt.Printf("store %s now trusts Sigstore identity %s (%s)\n", s.Root, subject, issuer)
+		return nil
 	}
 	// "--acceptor key.pub" parses as a flag with a value, "key.pub
 	// --acceptor" as a bare flag; both mean the same.

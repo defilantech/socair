@@ -168,7 +168,8 @@ Usage:
   socair render --report <report.json>
                            render a saved report without scanning again (unsigned)
   socair key gen --out <prefix> [--issuer <name>]   create an Ed25519 signing key pair
-  socair sign --key <key> --report <report.json>   sign a report as a DSSE attestation
+  socair sign --key <key> --report <report.json>   sign a report as a DSSE attestation (default, offline)
+  socair sign --sigstore <private|public> --report <report.json>   sign a report as a keyless Sigstore bundle (docs/sigstore-signing.md)
   socair feed sign <dir> --key <key> --issuer <name> --version <v> --expires <time>
                            sign a reference-data feed (denylist, templates, tokenizers)
   socair feed verify <dir> --keys <key.pub|dir> [--store <path>]   check a feed before importing it
@@ -195,7 +196,7 @@ Usage:
   socair airlock init <store>   create the store, staging, and activity log
   socair airlock pull      pull a file, or a whole repo at a pinned commit, into staging
   socair airlock ingest    resolve a local file or directory, an offline HF cache entry, or an Ollama model (--ollama <name:tag>)
-  socair airlock trust add <key.pub>   trust a signing key for promotion
+  socair airlock trust add <key.pub>   trust a signing key for promotion (--identity --issuer <url> --subject <san> for Sigstore)
   socair airlock promote   promote a file or model directory with a signed attestation
   socair airlock convert <checkpoint> --attestation <a.dsse.json> --key <key>
                            rebuild a pickle checkpoint as safetensors in staging, with a signed derivation record

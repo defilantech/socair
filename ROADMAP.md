@@ -59,10 +59,12 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
 - **Attestations on OCI model artifacts**
   ([#74](https://github.com/defilantech/socair/issues/74)): attached to
   ModelPack, KitOps, and ModelCar artifacts as OCI referrers.
-- **Sigstore signing** for Socair's own attestations
-  ([#86](https://github.com/defilantech/socair/issues/86)), with a private
-  Sigstore or public keyless, beside today's offline keys, which stay the
-  default.
+- **Sigstore signing** for Socair's own attestations (shipped,
+  [sigstore-signing.md](docs/sigstore-signing.md),
+  [#86](https://github.com/defilantech/socair/issues/86)), with a private
+  Sigstore or public keyless mode via `socair sign --sigstore <private|public>`
+  and identity trust in `socair verify` and the airlock, beside offline Ed25519
+  keys, which stay the default.
 - **Ollama models** (shipped in v0.1.0-rc.10, [#76](https://github.com/defilantech/socair/issues/76), [#342](https://github.com/defilantech/socair/pull/342)):
   resolve a model from its manifest and blobs and scan its Go template and system layers.
 - **Internal LEAD review** (shipped in v0.1.0-rc.11, [#158](https://github.com/defilantech/socair/issues/158)):

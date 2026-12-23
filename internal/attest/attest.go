@@ -169,9 +169,11 @@ func Sign(d report.Document, k *PrivateKey) ([]byte, error) {
 
 // Verified is an attestation that passed verification.
 type Verified struct {
-	Document report.Document
-	KeyID    string
-	SHA256   string
+	Document       report.Document
+	KeyID          string
+	SHA256         string
+	Sigstore       bool
+	SignerIdentity string
 }
 
 // Verify checks an envelope against a set of trusted keys and returns the
@@ -236,6 +238,9 @@ var ErrIssuer = errors.New("attestation issuer does not match the trusted key")
 // result is confirmed; a different claim is ErrIssuer. When it does not, the
 // claim is returned unconfirmed: a key can call itself anything.
 func (v *Verified) Issuer(names Names) (name string, confirmed bool, err error) {
+	if v.Sigstore && v.SignerIdentity != "" {
+		return v.SignerIdentity, true, nil
+	}
 	claimed := v.Document.Issuer.SignedBy
 	if trusted, ok := names[v.KeyID]; ok && trusted != "" {
 		if claimed != trusted {
