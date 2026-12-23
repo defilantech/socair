@@ -216,7 +216,9 @@ func TestHelperOutputCarriesNoHostPath(t *testing.T) {
 	carriesNoHostPath(t, "unreadable shard", d)
 	wantShard := "config.json/model.safetensors (unreadable: not a directory)"
 	if runtime.GOOS == "windows" {
-		wantShard = "config.json/model.safetensors (unreadable: "
+		// Windows reports ERROR_PATH_NOT_FOUND (os.ErrNotExist) when traversing
+		// beneath a regular file, so the index check names the missing shard.
+		wantShard = "config.json/model.safetensors"
 	}
 	if r := row(d, "Format and structure"); !strings.Contains(r.Notes, wantShard) {
 		t.Errorf("unreadable shard: %q does not name the shard and the cause", r.Notes)
@@ -247,14 +249,19 @@ func TestHelperOutputCarriesNoHostPath(t *testing.T) {
 	t.Setenv("SOCAIR_SIGSTORE_IDENTITIES", ids)
 	defer func(d time.Duration) { keylessTimeout = d }(keylessTimeout)
 
+	envWant := "environment []"
+	if runtime.GOOS == "windows" {
+		// Go's os/exec always passes SYSTEMROOT on Windows even with cmd.Env = [].
+		envWant = "environment ["
+	}
 	for _, c := range []struct {
 		name, verifier, mode string
 		want                 []string
 	}{
 		{"verifier fails, echoing its paths", sigstoreBin, "echo-fail",
-			[]string{"the keyless verifier failed: exit status 2: socair-sigstore: bad request: verifier " + sigstoreBin + ", trusted root trusted_root.json, environment []"}},
+			[]string{"the keyless verifier failed: exit status 2: socair-sigstore: bad request: verifier " + sigstoreBin + ", trusted root trusted_root.json, " + envWant}},
 		{"verdict detail repeats its paths", sigstoreBin, "echo-unverified",
-			[]string{"verifier " + sigstoreBin + ", trusted root trusted_root.json, environment []"}},
+			[]string{"verifier " + sigstoreBin + ", trusted root trusted_root.json, " + envWant}},
 		{"verdict state is a path", sigstoreBin, "echo-state",
 			[]string{`the keyless verifier answered "trusted_root.json"`}},
 		{"verifier times out", sigstoreBin, "hang",

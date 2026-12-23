@@ -74,11 +74,10 @@ func (n *Names) Add(path, name string) {
 		if filepath.Dir(p) == p {
 			continue
 		}
-		if !n.has(p) {
-			n.subs = append(n.subs, sub{p, name})
-		}
-		if slashed := filepath.ToSlash(p); slashed != p && !n.has(slashed) {
-			n.subs = append(n.subs, sub{slashed, name})
+		for _, form := range []string{p, filepath.ToSlash(p), strings.ReplaceAll(p, `\`, `\\`)} {
+			if form != "" && !n.has(form) {
+				n.subs = append(n.subs, sub{form, name})
+			}
 		}
 	}
 	sort.SliceStable(n.subs, func(i, j int) bool { return len(n.subs[i].path) > len(n.subs[j].path) })

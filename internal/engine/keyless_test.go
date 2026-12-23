@@ -224,7 +224,7 @@ func TestKeylessVerifierGetsOnlyAllowedEnvironment(t *testing.T) {
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
 		got[k] = v
-		if !keylessEnvKeys[k] {
+		if !keylessEnvKeys[k] && !(runtime.GOOS == "windows" && strings.EqualFold(k, "SYSTEMROOT")) {
 			t.Errorf("the verifier was given %s", k)
 		}
 	}

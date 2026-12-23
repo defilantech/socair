@@ -109,6 +109,13 @@ func checkPrivateKeyPermissions(path string, _ os.FileInfo) error {
 	if err != nil {
 		return fmt.Errorf("create Administrators SID: %w", err)
 	}
+	// On Windows, an elevated member of Administrators creates files owned by
+	// BUILTIN\Administrators rather than the user's own SID, so allow the
+	// current process user alongside the file's owner, SYSTEM, and Administrators.
+	var currentUserSID *windows.SID
+	if u, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && u != nil {
+		currentUserSID = u.User.Sid
+	}
 
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
@@ -119,7 +126,10 @@ func checkPrivateKeyPermissions(path string, _ os.FileInfo) error {
 			continue
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if (owner != nil && sid.Equals(owner)) || sid.Equals(systemSID) || sid.Equals(adminsSID) {
+		if (owner != nil && sid.Equals(owner)) ||
+			(currentUserSID != nil && sid.Equals(currentUserSID)) ||
+			sid.Equals(systemSID) ||
+			sid.Equals(adminsSID) {
 			continue
 		}
 		if isPublicKeyFile(path) {
