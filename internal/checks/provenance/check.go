@@ -60,10 +60,26 @@ type Manifest struct {
 	// Selection, written by a selected repo pull, records that the artifact
 	// is part of the repo at that commit, not all of it.
 	Selection *Selection `json:"selection,omitempty"`
+	// LineageClaim is an optional explicit weight-derivation claim relative to
+	// a base model ("identical", "adapter-only", "frozen-except",
+	// "linear-merge"). When present and a base model is supplied via
+	// SOCAIR_TENSOR_REFERENCE, the Tensor reference row checks it and FAILs on
+	// a positive violation.
+	LineageClaim *LineageClaim `json:"lineage_claim,omitempty"`
 
 	// File names the manifest Bind read, by base name and the SHA-256 of
 	// its bytes, never by its path on the scanning host.
 	File string `json:"-"`
+}
+
+// LineageClaim records an explicit weight-derivation claim asserted by a
+// provenance manifest relative to a base model.
+type LineageClaim struct {
+	Kind           string   `json:"kind"`
+	Base           string   `json:"base,omitempty"`
+	AllowedChanged []string `json:"allowed_changed,omitempty"`
+	MaxChanged     *int     `json:"max_changed,omitempty"`
+	Parents        []string `json:"parents,omitempty"`
 }
 
 // Selection is the patterns a repo pull kept files by, and every file of the

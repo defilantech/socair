@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 
 	"github.com/defilantech/socair/internal/checks"
+	"github.com/defilantech/socair/internal/checks/license"
+	"github.com/defilantech/socair/internal/checks/lineage"
+	"github.com/defilantech/socair/internal/checks/provenance"
 	"github.com/defilantech/socair/internal/checks/tensorref"
 	"github.com/defilantech/socair/internal/gguf"
 	"github.com/defilantech/socair/internal/hostpath"
@@ -110,23 +113,60 @@ func hashFileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// boundClaim extracts an explicit lineage_claim from a bound provenance
+// manifest, or returns nil when no manifest binds or no claim is asserted.
+func boundClaim(provOpts provenance.Options) *tensors.ClaimSpec {
+	m, unbound := provenance.Bind(provOpts)
+	if m == nil || unbound != "" || m.LineageClaim == nil {
+		return nil
+	}
+	return &tensors.ClaimSpec{
+		Kind:           m.LineageClaim.Kind,
+		Base:           m.LineageClaim.Base,
+		AllowedChanged: m.LineageClaim.AllowedChanged,
+		MaxChanged:     m.LineageClaim.MaxChanged,
+		Parents:        m.LineageClaim.Parents,
+	}
+}
+
 // tensorRow compares the artifact's tensors with the reference, when one is
-// configured. read fingerprints the scanned bytes and is called only then:
+// configured (or when a bound provenance manifest asserts an explicit
+// lineage_claim). read fingerprints the scanned bytes and is called only then:
 // it reads every tensor's data, which no other row does.
-func (r *references) tensorRow(artifactPath string, full bool, read func() (*tensors.Manifest, error)) (checks.Result, bool) {
+func (r *references) tensorRow(artifactPath string, full bool, claim *tensors.ClaimSpec, read func() (*tensors.Manifest, error)) (checks.Result, bool) {
 	if r.tensorRef == nil {
+		if claim != nil {
+			return tensorref.InspectClaimWithoutBase(*claim), true
+		}
 		return checks.Result{}, false
 	}
 	if r.tensorRef.modelPath != "" {
 		if !full {
-			return tensorref.InspectLineage(nil, errors.New("a header-only scan reads no tensor data"), "tensor reference "+r.tensorRef.name), true
+			return tensorref.InspectLineageWithClaim(nil, errors.New("a header-only scan reads no tensor data"), "tensor reference "+r.tensorRef.name, claim), true
 		}
 		rep, err := tensors.CompareLineage(artifactPath, r.tensorRef.modelPath, tensors.LineageOptions{})
 		if err != nil {
 			err = errors.New(hostpath.Reason(err))
 		}
-		return tensorref.InspectLineage(rep, err, "tensor reference "+r.tensorRef.name), true
+		return tensorref.InspectLineageWithClaim(rep, err, "tensor reference "+r.tensorRef.name, claim), true
 	}
 	m, err := read()
-	return tensorref.Inspect(m, err, r.tensorRef.manifest, "tensor reference "+r.tensorRef.name), true
+	return tensorref.InspectWithClaim(m, err, r.tensorRef.manifest, "tensor reference "+r.tensorRef.name, claim), true
+}
+
+// lineageRow matches the artifact's weights against compact base-model
+// fingerprints carried in a verified feed, when the feed supplies any.
+func (r *references) lineageRow(artifactPath string, full bool, bases []license.BaseModel) (checks.Result, bool) {
+	if len(r.lineageFPs) == 0 {
+		return checks.Result{}, false
+	}
+	declared := make([]lineage.DeclaredBase, 0, len(bases))
+	for _, b := range bases {
+		declared = append(declared, lineage.DeclaredBase{
+			Name:         b.Name,
+			Organization: b.Organization,
+			Repo:         b.Repo,
+		})
+	}
+	return lineage.Inspect(artifactPath, full, declared, r.lineageFPs, r.lineageLabel), true
 }

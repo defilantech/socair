@@ -26,6 +26,7 @@ malicious model. The reference is only as good as the review behind it.
 socair tensors <path> [--out m.json]
 socair tensors diff <artifact|manifest> <reference artifact|manifest> [--out c.json]
 socair tensors lineage <artifact> <reference> [--out l.json] [--no-spectral] [--filter <substr>] [--workers <n>]
+socair tensors merge-check <artifact> <parent-a> <parent-b> [--out m.json]
 ```
 
 `socair tensors` reads a model directory, a GGUF file, or a safetensors file.
@@ -162,6 +163,46 @@ is recorded in [false-positive-baseline.md](false-positive-baseline.md).
 
 A header-only scan reads no tensor data, so the row is NOT_TESTED there.
 
+### Explicit provenance claims (`lineage_claim`) and merge decomposition
+
+A bound provenance manifest (`SOCAIR_PROVENANCE`) may carry an explicit
+`lineage_claim` asserting how an artifact relates to a base model:
+
+- `identical`: every tensor matches the base under its own name.
+- `adapter-only`: all base tensors are unchanged, and every added tensor is a
+  PEFT/LoRA adapter tensor (`lora_A`, `lora_B`, `adapter_*`, etc.).
+- `frozen-except`: no base tensor is removed, every changed or added tensor
+  matches `allowed_changed` patterns (if listed), and total changed/added count
+  does not exceed `max_changed` (if set).
+- `linear-merge`: requires both parent models; check directly with
+  `socair tensors merge-check <artifact> <parent-a> <parent-b>`, which checks
+  for exact parent matches (frankenmerge) and solves closed-form streaming
+  least-squares linear interpolation $W \approx \alpha A + (1 - \alpha) B$.
+
+When a bound provenance manifest asserts `lineage_claim` and
+`SOCAIR_TENSOR_REFERENCE` supplies the base model, positive contradiction of
+the claim FAILs the `Tensor reference` row with `weight-claim-violated`.
+Without `SOCAIR_TENSOR_REFERENCE`, or across formats where exact comparison
+is impossible, the row stays NOT_TESTED.
+
+### Compact base-model lineage fingerprints in signed feeds
+
+A signed feed (`SOCAIR_FEED`, [feed.md](feed.md)) may carry compact
+`socair.lineage-fp/v1` base-model fingerprints under `lineage/<name>.json`,
+built with `socair feed lineage-fingerprint <path> --name <base-name>`. Each
+fingerprint stores deterministic float32 samples from 6-10 unpermuted tensors
+(embeddings, `v_proj`, `o_proj`, MLP projections, norms; never RoPE-permuted
+`q_proj`/`k_proj`).
+
+When a feed carries lineage fingerprints, scanning a GGUF, safetensors file,
+or model directory adds the `Base-model lineage` row:
+
+| Result | When |
+|---|---|
+| PASS | Declared base (`general.base_model.N.*` or model card `base_model`) is in the feed and sampled weights are consistent (median cosine >= 0.85). Reads "origin consistent with declared base X", never "unmodified" or "safe". |
+| LEAD | Declared base mismatches sampled weights (`lineage-base-mismatch`, median cosine < 0.50) or another base in the feed matches cleanly and beats the declared base by >= 0.15. |
+| NOT_TESTED | Header-only scan, no declared base, declared base not in the feed, shape mismatch, unsupported quantization type, or inconclusive cosine in `[0.50, 0.85)`. Never FAILs. |
+
 ## What it does not cover
 
 - **Torch checkpoints** (`.bin`, `.pt`): not fingerprinted yet. The pickle
@@ -170,5 +211,3 @@ A header-only scan reads no tensor data, so the row is NOT_TESTED there.
 - **Fused, split, or converter-reordered tensors outside `attn_q`/`attn_k`**
   (such as GatedDeltaNet `ssm_out.weight` column permutations or fused
   `gate_up_proj`): left honestly unmatched (`NOT_TESTED`), never guessed.
-- **Reference manifests in the signed feed**, so a published model's
-  fingerprints can be compared without the model.

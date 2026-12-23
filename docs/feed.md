@@ -231,6 +231,18 @@ feed/
   tokenizers.txt    optional
   tokenizers/       optional: <name>.json canonical tokenizer tables
   templates/        optional: <sha256>.jinja reviewed template texts
+  lineage/          optional: <name>.json compact base-model lineage fingerprints
+```
+
+A compact base-model lineage fingerprint (`socair.lineage-fp/v1`, ~12-80 KB
+per base model) stores deterministic float samples from 6-10 unpermuted
+tensors so scans can check declared base models (`Base-model lineage` row,
+[tensors.md](tensors.md)) without carrying full base weights. Build one from
+a trusted base model:
+
+```
+socair feed lineage-fingerprint ./base-model --name llama-3.1-8b \
+  --alias meta-llama/Llama-3.1-8B > feed/lineage/llama-3.1-8b.json
 ```
 
 A reviewed template's text is named by its SHA-256 and must hash to its name,

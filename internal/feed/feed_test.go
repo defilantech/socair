@@ -281,6 +281,39 @@ func TestReviewedTemplateTexts(t *testing.T) {
 	}
 }
 
+func TestLineageFingerprints(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, LineageDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"schema":"socair.lineage-fp/v1","name":"llama-3.1-8b","tensors":[]}`
+	write(t, dir, LineageDir+"/llama-3.1-8b.json", payload)
+	id, sign, keys := signer(t)
+	if err := Sign(dir, info(), id, sign); err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	f, err := Load(dir, keys, now)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if string(f.LineageFingerprints["llama-3.1-8b"]) != payload {
+		t.Fatalf("got %q, want %q", f.LineageFingerprints["llama-3.1-8b"], payload)
+	}
+
+	// Tampering refuses load.
+	write(t, dir, LineageDir+"/llama-3.1-8b.json", payload+" ")
+	if _, err := Load(dir, keys, now); err == nil || !strings.Contains(err.Error(), "does not match its signed hash") {
+		t.Fatalf("tampered lineage fingerprint must fail: %v", err)
+	}
+	write(t, dir, LineageDir+"/llama-3.1-8b.json", payload)
+
+	// Unlisted file added after signing refuses load.
+	write(t, dir, LineageDir+"/extra.json", payload)
+	if _, err := Load(dir, keys, now); err == nil || !strings.Contains(err.Error(), "does not cover") {
+		t.Fatalf("unlisted lineage fingerprint must fail: %v", err)
+	}
+}
+
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])

@@ -27,6 +27,7 @@
 //
 //	tokenizers/<name>.json     socair.tokenizer-table/v1 or a tokenizer.json
 //	templates/<sha256>.jinja   a reviewed template listed in templates.txt
+//	lineage/<name>.json        socair.lineage-fp/v1 compact base-model fingerprint
 package feed
 
 import (
@@ -100,6 +101,21 @@ func templateFiles(dir string) ([]string, error) {
 	return subFiles(dir, TemplateDir, isTemplateText, "a reviewed template name (<sha256>.jinja)")
 }
 
+// LineageDir holds a feed's compact base-model lineage fingerprints, named
+// <name>.json.
+const LineageDir = "lineage"
+
+// isLineage reports whether a subject names a lineage fingerprint.
+func isLineage(name string) bool {
+	dir, file := path.Split(name)
+	return dir == LineageDir+"/" && tableName.MatchString(file)
+}
+
+// lineageFiles lists the lineage fingerprints present in dir, as subject names.
+func lineageFiles(dir string) ([]string, error) {
+	return subFiles(dir, LineageDir, isLineage, "a lineage fingerprint name (lowercase <name>.json)")
+}
+
 // subFiles lists the files in dir/sub as subject names, each held to valid.
 func subFiles(dir, sub string, valid func(string) bool, want string) ([]string, error) {
 	entries, err := os.ReadDir(filepath.Join(dir, sub))
@@ -163,6 +179,10 @@ type Feed struct {
 	// TokenizerTables holds each verified tokenizer table's bytes, by name
 	// (the file name without .json); the tokenizer check parses them.
 	TokenizerTables map[string][]byte
+	// LineageFingerprints holds each verified base-model lineage fingerprint's
+	// bytes, by name (the file name without .json); the lineage check parses
+	// them.
+	LineageFingerprints map[string][]byte
 }
 
 // Describe names the feed for a report.
@@ -211,7 +231,11 @@ func Sign(dir string, info Info, keyID string, sign func([]byte) []byte) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range append(tables, texts...) {
+	lineage, err := lineageFiles(dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range append(append(tables, texts...), lineage...) {
 		b, err := readBounded(filepath.Join(dir, filepath.FromSlash(name)))
 		if err != nil {
 			return err
@@ -223,7 +247,7 @@ func Sign(dir string, info Info, keyID string, sign func([]byte) []byte) error {
 		subjects = append(subjects, subject{Name: name, Digest: map[string]string{"sha256": hex.EncodeToString(sum[:])}})
 	}
 	if len(subjects) == 0 {
-		return fmt.Errorf("%s holds none of %s, and no %s/ tables", dir, strings.Join(DataFiles, ", "), TableDir)
+		return fmt.Errorf("%s holds none of %s, and no %s/ or %s/ files", dir, strings.Join(DataFiles, ", "), TableDir, LineageDir)
 	}
 	payload, err := json.Marshal(statement{Type: statementType, Subject: subjects, PredicateType: PredicateType, Predicate: info})
 	if err != nil {
@@ -266,10 +290,11 @@ func Load(dir string, keys map[string]ed25519.PublicKey, now time.Time) (*Feed, 
 	stmt := sha256.Sum256(payload)
 	f := &Feed{Info: st.Predicate, KeyID: keyID, StatementSHA256: hex.EncodeToString(stmt[:]),
 		Denylist: map[string]string{}, Templates: map[string]string{},
-		TemplateTexts: map[string]string{}, Tokenizers: map[string]string{}, TokenizerTables: map[string][]byte{}}
+		TemplateTexts: map[string]string{}, Tokenizers: map[string]string{}, TokenizerTables: map[string][]byte{},
+		LineageFingerprints: map[string][]byte{}}
 	listed := map[string]bool{}
 	for _, s := range st.Subject {
-		if !(known(s.Name) || isTable(s.Name) || isTemplateText(s.Name)) || listed[s.Name] {
+		if !(known(s.Name) || isTable(s.Name) || isTemplateText(s.Name) || isLineage(s.Name)) || listed[s.Name] {
 			return nil, fmt.Errorf("feed %s names %q, which is not a feed data file or is named twice", dir, s.Name)
 		}
 		listed[s.Name] = true
@@ -283,6 +308,10 @@ func Load(dir string, keys map[string]ed25519.PublicKey, now time.Time) (*Feed, 
 		}
 		if isTable(s.Name) {
 			f.TokenizerTables[strings.TrimSuffix(path.Base(s.Name), ".json")] = b
+			continue
+		}
+		if isLineage(s.Name) {
+			f.LineageFingerprints[strings.TrimSuffix(path.Base(s.Name), ".json")] = b
 			continue
 		}
 		if isTemplateText(s.Name) {
@@ -322,7 +351,11 @@ func Load(dir string, keys map[string]ed25519.PublicKey, now time.Time) (*Feed, 
 	if err != nil {
 		return nil, fmt.Errorf("feed %s: %w", dir, err)
 	}
-	for _, name := range append(tables, texts...) {
+	lineage, err := lineageFiles(dir)
+	if err != nil {
+		return nil, fmt.Errorf("feed %s: %w", dir, err)
+	}
+	for _, name := range append(append(tables, texts...), lineage...) {
 		if !listed[name] {
 			return nil, fmt.Errorf("feed %s holds %s, which its signature does not cover", dir, name)
 		}

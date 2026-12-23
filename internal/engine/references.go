@@ -22,6 +22,7 @@ import (
 	"github.com/defilantech/socair/internal/checks/license"
 	"github.com/defilantech/socair/internal/checks/tokenizer"
 	"github.com/defilantech/socair/internal/feed"
+	"github.com/defilantech/socair/internal/tensors"
 )
 
 // references is the reference data the checks compare against: a verified
@@ -36,16 +37,18 @@ import (
 // (SOCAIR_INTAKE_POLICY), beside it and independent of it: the Intake policy
 // row is likewise added only with a policy.
 type references struct {
-	feed      *feed.Feed
-	deny      map[string]denylist.Entry
-	denySrc   []string
-	denyErr   string
-	tables    []tokenizer.Table
-	templates []chattemplate.Reference
-	policy    *license.Policy
-	intake    *intake.Policy
-	tensorRef *tensorReference
-	describe  []string
+	feed         *feed.Feed
+	deny         map[string]denylist.Entry
+	denySrc      []string
+	denyErr      string
+	tables       []tokenizer.Table
+	templates    []chattemplate.Reference
+	lineageFPs   []*tensors.LineageFingerprint
+	lineageLabel string
+	policy       *license.Policy
+	intake       *intake.Policy
+	tensorRef    *tensorReference
+	describe     []string
 
 	// local and localName are the local SOCAIR_DENYLIST as read, kept apart
 	// from deny (which merges it with the feed's list) for KnownBad.
@@ -117,6 +120,22 @@ func loadReferences(now time.Time) (*references, error) {
 			}
 			t.Name = name
 			r.tables = append(r.tables, t)
+		}
+		if n := len(f.LineageFingerprints); n > 0 {
+			r.describe = append(r.describe, fmt.Sprintf("%d base-model lineage fingerprint(s) from that feed", n))
+			r.lineageLabel = "feed " + f.Issuer + " " + f.Version
+			lnames := make([]string, 0, n)
+			for name := range f.LineageFingerprints {
+				lnames = append(lnames, name)
+			}
+			sort.Strings(lnames)
+			for _, name := range lnames {
+				fp, err := tensors.ParseLineageFingerprint(f.LineageFingerprints[name])
+				if err != nil {
+					return nil, fmt.Errorf("feed %s %s: lineage fingerprint %s: %w", f.Issuer, f.Version, name, err)
+				}
+				r.lineageFPs = append(r.lineageFPs, fp)
+			}
 		}
 	}
 	// A configured reference that cannot be read stops the scan, like a feed
