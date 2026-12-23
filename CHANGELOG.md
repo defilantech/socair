@@ -7,6 +7,20 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.11](https://github.com/defilantech/socair/compare/v0.1.0-rc.10...v0.1.0-rc.11) (2026-12-23)
+
+
+### Features
+
+* **airlock:** internal LEAD review signed by a distinct reviewer key ([#361](https://github.com/defilantech/socair/issues/361)) ([690f2a3](https://github.com/defilantech/socair/commit/690f2a3c0424af9729b007c95c37d4d596ab80da))
+* **checks:** reader CVE hardening, weight payload scanning, and expanded formats ([#360](https://github.com/defilantech/socair/issues/360)) ([5384f50](https://github.com/defilantech/socair/commit/5384f50b95d09fa6a06db37065e6a216a83e7f55))
+
+
+### Dependencies
+
+* bump distroless/static-debian13 from `aafe993` to `8ce6dd8` ([#344](https://github.com/defilantech/socair/issues/344)) ([f0c44e9](https://github.com/defilantech/socair/commit/f0c44e96bca0be050461d0e4ad9b34a645b85824))
+* bump github.com/sigstore/sigstore-go from 1.3.0 to 1.4.2 in /tools/socair-sigstore ([#352](https://github.com/defilantech/socair/issues/352)) ([196c10f](https://github.com/defilantech/socair/commit/196c10f20b96dca248c351025f32210f9f97477a))
+
 ## [0.1.0-rc.10](https://github.com/defilantech/socair/compare/v0.1.0-rc.9...v0.1.0-rc.10) (2026-12-13)
 
 
