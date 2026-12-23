@@ -16,20 +16,27 @@ import (
 	"github.com/defilantech/socair/internal/report"
 )
 
-// stdout runs f and returns what it printed.
+// stdout runs f and returns what it printed. The pipe is drained concurrently
+// so output larger than the OS pipe buffer (4 KiB on Windows) cannot deadlock.
 func stdout(t *testing.T, f func() error) (string, error) {
 	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var b bytes.Buffer
+	copyErr := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(&b, r)
+		_ = r.Close()
+		copyErr <- err
+	}()
 	orig := os.Stdout
 	os.Stdout = w
 	runErr := f()
 	os.Stdout = orig
 	_ = w.Close()
-	var b bytes.Buffer
-	if _, err := io.Copy(&b, r); err != nil {
+	if err := <-copyErr; err != nil {
 		t.Fatal(err)
 	}
 	return b.String(), runErr
@@ -82,10 +89,39 @@ func reissueArgs(t *testing.T, out, opKey string) []string {
 		t.Fatalf("accept printed no re-issue command:\n%s", out)
 	}
 	line := strings.SplitN(out[i+len("socair sign "):], "\n", 2)[0]
-	if strings.ContainsAny(line, "<>'\"") {
+	if strings.ContainsAny(line, "<>\"") {
 		t.Fatalf("the printed command has shell metacharacters or quoting this test does not expect: %q", line)
 	}
-	return strings.Fields(strings.ReplaceAll(line, "OPERATOR_KEY", opKey))
+	// Parse whitespace-separated tokens, unwrapping single-quoted paths
+	// (Windows paths carry backslashes and colons, so shellQuote quotes them).
+	var args []string
+	for len(line) > 0 {
+		line = strings.TrimLeft(line, " \t")
+		if line == "" {
+			break
+		}
+		var tok string
+		if line[0] == '\'' {
+			end := strings.IndexByte(line[1:], '\'')
+			if end < 0 {
+				t.Fatalf("unterminated single quote in printed command: %q", line)
+			}
+			tok = line[1 : 1+end]
+			line = line[2+end:]
+		} else {
+			end := strings.IndexAny(line, " \t")
+			if end < 0 {
+				tok, line = line, ""
+			} else {
+				tok, line = line[:end], line[end:]
+			}
+		}
+		if tok == "OPERATOR_KEY" {
+			tok = opKey
+		}
+		args = append(args, tok)
+	}
+	return args
 }
 
 // TestAcceptPrintsARunnableReissue: the hint accept printed omitted the
