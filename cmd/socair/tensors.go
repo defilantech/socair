@@ -21,9 +21,13 @@ var errNotIdentical = errors.New("not identical")
 //	socair tensors <path> [--out m.json]
 //	socair tensors diff <artifact|manifest> <reference artifact|manifest> [--out c.json]
 //	socair tensors lineage <artifact> <reference> [--out l.json] [--no-spectral] [--filter <substr>] [--workers <n>]
+//	socair tensors merge-check <artifact> <parent-a> <parent-b> [--out m.json]
 func tensorsCmd(args []string) error {
 	if len(args) > 0 && args[0] == "lineage" {
 		return tensorsLineageCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "merge-check" {
+		return tensorsMergeCheckCmd(args[1:])
 	}
 	fs := parseFlags(args)
 	if err := fs.allow("out"); err != nil {
@@ -161,6 +165,30 @@ func tensorsLineageCmd(args []string) error {
 		}
 		return errNotIdentical
 	}
+	return nil
+}
+
+func tensorsMergeCheckCmd(args []string) error {
+	fs := parseFlags(args)
+	if err := fs.allow("out"); err != nil {
+		return err
+	}
+	if len(fs.pos) != 3 {
+		return errors.New("usage: socair tensors merge-check <artifact> <parent-a> <parent-b> [--out <file>]")
+	}
+	rep, err := tensors.CheckMerge(fs.pos[0], fs.pos[1], fs.pos[2])
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(rep, fs.val("out")); err != nil {
+		return err
+	}
+	alphaStr := ""
+	if rep.MeanAlpha != nil {
+		alphaStr = fmt.Sprintf(", mean alpha %.4f", *rep.MeanAlpha)
+	}
+	fmt.Fprintf(os.Stderr, "merge-check: %s (%d paired: %d parent_a, %d parent_b, %d linear, %d non_linear%s)\n",
+		rep.Classification, rep.Paired, rep.ParentACount, rep.ParentBCount, rep.LinearCount, rep.NonLinearCount, alphaStr)
 	return nil
 }
 

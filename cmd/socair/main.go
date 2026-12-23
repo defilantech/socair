@@ -160,6 +160,8 @@ Usage:
                            fingerprint every tensor: a socair.tensors/v1 manifest (docs/tensors.md)
   socair tensors diff <artifact|manifest> <reference artifact|manifest>
                            compare two models tensor by tensor; exit 1 unless every tensor matches by name
+  socair tensors merge-check <artifact> <parent-a> <parent-b> [--out <file>]
+                           decompose an artifact against two parents (linear interpolation or frankenmerge)
   socair render <path>     scan and write the HTML report to stdout (unsigned; --pdf, --sarif, --cyclonedx <out>)
   socair render --attestation <r.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]
                            verify a signed attestation and render it as signed
@@ -172,6 +174,8 @@ Usage:
   socair feed verify <dir> --keys <key.pub|dir> [--store <path>]   check a feed before importing it
   socair feed tokenizer-table <tokenizer.json|model.gguf> --name <name>
                            write a canonical tokenizer table for a feed or SOCAIR_TOKENIZER_REFERENCE
+  socair feed lineage-fingerprint <path> --name <name> [--alias <a1,a2>] [--samples <n>]
+                           write a compact base-model lineage fingerprint for a feed's lineage/ directory
   socair accept --attestation <r.dsse.json> --key <acceptor.key> --by <name> --expires <time>
                            sign an acceptance of a withheld report's untested surfaces
   socair review --attestation <r.dsse.json> --key <reviewer.key> --by <name> --expires <time> --statement <text>

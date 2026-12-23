@@ -151,6 +151,8 @@ var patternSeverity = map[string]string{
 	"tensor-missing":               SeverityMedium,
 	"weight-spectral-spike":        SeverityHigh,
 	"weight-bulk-divergence":       SeverityMedium,
+	"lineage-base-mismatch":        SeverityMedium,
+	"weight-claim-violated":        SeverityHigh,
 	"format-not-allowed":           SeverityMedium,
 	"publisher-denied":             SeverityMedium,
 	"publisher-not-allowed":        SeverityMedium,
@@ -267,6 +269,7 @@ var checkMaps = map[string][]FrameworkRef{
 	// substituted or modified model, which ATLAS names as a supply-chain
 	// compromise of the model and as poisoned models.
 	TensorReferenceCheck: {atlasSupplyChainModel, atlasPoisonedModels, owaspSupplyChain},
+	"Base-model lineage": {atlasSupplyChainModel, atlasPoisonedModels, owaspSupplyChain},
 }
 
 // MapsTo returns the framework entries a check addresses, or nil.

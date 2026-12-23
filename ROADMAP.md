@@ -45,9 +45,8 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
 7. **Re-checking the clean store**
    ([#203](https://github.com/defilantech/socair/issues/203)) when a new
    signed feed or check set arrives.
-8. **A GitHub Action**
-   ([#204](https://github.com/defilantech/socair/issues/204)): scan, upload
-   SARIF, and gate on the promotion state, released on immutable tags.
+8. **A GitHub Action** (shipped in [defilantech/socair-action](https://github.com/defilantech/socair-action), [#204](https://github.com/defilantech/socair/issues/204)):
+   scan, upload SARIF with stable fingerprints, and gate on the promotion state.
 9. **Converting a tensors-only pickle to safetensors** in the airlock
    ([#205](https://github.com/defilantech/socair/issues/205)), without
    unpickling it, with the derivation attested.
@@ -63,18 +62,18 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
   default.
 - **Ollama models** (shipped in v0.1.0-rc.10, [#76](https://github.com/defilantech/socair/issues/76), [#342](https://github.com/defilantech/socair/pull/342)):
   resolve a model from its manifest and blobs and scan its Go template and system layers.
-- **Internal LEAD review**
-  ([#158](https://github.com/defilantech/socair/issues/158)): an organization
-  clears a LEAD with a signed review by a named person. It shows as a
-  condition, never as a PASS.
+- **Internal LEAD review** (shipped in v0.1.0-rc.11, [#158](https://github.com/defilantech/socair/issues/158)):
+  an organization clears a LEAD with a signed review by a named person. It
+  shows as a condition, never as a PASS.
 - **Weight-level analysis:** GGUF dequantization and cross-format spectral
   residual lineage shipped in v0.1.0-rc.10 ([#339](https://github.com/defilantech/socair/pull/339)),
-  and validated-structure payload scanning inside tensor bytes
-  ([#164](https://github.com/defilantech/socair/issues/164)) is implemented
-  in `tier1/0.17`. Still open: compact lineage fingerprints inside the signed
-  feed ([#162](https://github.com/defilantech/socair/issues/162)) and an exact
-  diff against the base model to check claims such as "adapter-only"
-  ([#163](https://github.com/defilantech/socair/issues/163)).
+  validated-structure payload scanning inside tensor bytes
+  ([#164](https://github.com/defilantech/socair/issues/164)) shipped in
+  v0.1.0-rc.11 (`tier1/0.17`), and compact feed-carried base-model lineage
+  fingerprints ([#162](https://github.com/defilantech/socair/issues/162)) plus
+  base-relative per-tensor claim consistency and exact/frankenmerge
+  decomposition ([#163](https://github.com/defilantech/socair/issues/163)) are
+  implemented in `tier1/0.18`.
 - **More formats** ([#165](https://github.com/defilantech/socair/issues/165)):
   ONNX ([onnx.md](docs/onnx.md)), OpenVINO IR ([openvino.md](docs/openvino.md)),
   and Keras ([keras.md](docs/keras.md)) shipped in v0.1.0-rc.5; config-as-code

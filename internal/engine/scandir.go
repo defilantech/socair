@@ -318,13 +318,16 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	}); ok {
 		results = append(results, row)
 	}
-	if row, ok := refs.tensorRow(root, true, func() (*tensors.Manifest, error) {
+	if row, ok := refs.tensorRow(root, !preview, boundClaim(provOpts), func() (*tensors.Manifest, error) {
 		paths := make([]string, len(files))
 		for i, f := range files {
 			paths[i] = f.Path
 		}
 		return tensors.Dir(root, paths, id.SHA256)
 	}); ok {
+		results = append(results, row)
+	}
+	if row, ok := refs.lineageRow(root, !preview, ident.BaseModels); ok {
 		results = append(results, row)
 	}
 	d.OutOfScope.NotRun = append(d.OutOfScope.NotRun, notRun...)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/defilantech/socair/internal/checks/tokenizer"
 	"github.com/defilantech/socair/internal/feed"
 	"github.com/defilantech/socair/internal/gguf"
+	"github.com/defilantech/socair/internal/tensors"
 )
 
 // feedCmd builds and checks signed feeds.
@@ -19,15 +21,17 @@ import (
 //	socair feed sign <dir> --key <key> --issuer <name> --version <v> --expires <RFC 3339> [--description <text>]
 //	socair feed verify <dir> --keys <key.pub|dir> [--store <path>]
 //	socair feed tokenizer-table <tokenizer.json|model.gguf> --name <name>
+//	socair feed lineage-fingerprint <path> --name <name> [--alias <alias>] [--samples <n>] [--seed <n>]
 func feedCmd(args []string) error {
 	const usage = "usage: socair feed sign <dir> --key <key> --issuer <name> --version <v> --expires <RFC 3339> [--description <text>]\n" +
 		"       socair feed verify <dir> --keys <key.pub|dir> [--store <path>]\n" +
-		"       socair feed tokenizer-table <tokenizer.json|model.gguf> --name <name>   write a canonical tokenizer table to stdout"
+		"       socair feed tokenizer-table <tokenizer.json|model.gguf> --name <name>   write a canonical tokenizer table to stdout\n" +
+		"       socair feed lineage-fingerprint <path> --name <name> [--alias <a1,a2>] [--samples <n>] [--seed <n>]   write a compact base-model lineage fingerprint to stdout"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	fs := parseFlags(args[1:])
-	if err := fs.allow("description", "expires", "issuer", "key", "keys", "name", "store", "version"); err != nil {
+	if err := fs.allow("alias", "description", "expires", "issuer", "key", "keys", "name", "samples", "seed", "store", "version"); err != nil {
 		return err
 	}
 	if len(fs.pos) != 1 {
@@ -64,8 +68,8 @@ func feedCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("verified: %s\n  %d known-bad hashes, %d reviewed templates, %d canonical tokenizers, %d tokenizer tables\n",
-			f.Describe(), len(f.Denylist), len(f.Templates), len(f.Tokenizers), len(f.TokenizerTables))
+		fmt.Printf("verified: %s\n  %d known-bad hashes, %d reviewed templates, %d canonical tokenizers, %d tokenizer tables, %d lineage fingerprints\n",
+			f.Describe(), len(f.Denylist), len(f.Templates), len(f.Tokenizers), len(f.TokenizerTables), len(f.LineageFingerprints))
 		warnFeedExpiry(f.Info)
 		root, err := requestedStore(fs)
 		if err != nil || root == "" {
@@ -74,8 +78,48 @@ func feedCmd(args []string) error {
 		return reviewFeed(root, f)
 	case "tokenizer-table":
 		return tokenizerTable(dir, fs.val("name"))
+	case "lineage-fingerprint":
+		return lineageFingerprint(dir, fs)
 	}
 	return errors.New(usage)
+}
+
+// lineageFingerprint writes a compact socair.lineage-fp/v1 JSON fingerprint
+// for a reference base model to stdout (for a feed's lineage/<name>.json).
+func lineageFingerprint(src string, fs *flagSet) error {
+	name := strings.TrimSpace(fs.val("name"))
+	if name == "" {
+		return errors.New("lineage-fingerprint needs --name, the base model identifier (for example llama-3.1-8b)")
+	}
+	opts := tensors.FingerprintOptions{Name: name}
+	if a := fs.val("alias"); a != "" {
+		for _, part := range strings.Split(a, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				opts.Aliases = append(opts.Aliases, p)
+			}
+		}
+	}
+	if s := fs.val("samples"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return fmt.Errorf("invalid --samples %q: %w", s, err)
+		}
+		opts.SamplesPerTensor = n
+	}
+	if s := fs.val("seed"); s != "" {
+		n, err := strconv.ParseUint(s, 0, 64)
+		if err != nil {
+			return fmt.Errorf("invalid --seed %q: %w", s, err)
+		}
+		opts.Seed = n
+	}
+	fp, err := tensors.ExtractLineageFingerprint(src, opts)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(fp)
 }
 
 // tokenizerTable writes the canonical table for a trusted tokenizer: a

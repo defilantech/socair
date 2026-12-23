@@ -253,6 +253,103 @@ func Inspect(art *tensors.Manifest, artErr error, ref *tensors.Manifest, refName
 	return r
 }
 
+// InspectClaimWithoutBase returns NOT_TESTED when a bound provenance manifest
+// makes an explicit lineage_claim but no base model was supplied.
+func InspectClaimWithoutBase(claim tensors.ClaimSpec) checks.Result {
+	return checks.Result{
+		Name:     Name,
+		LooksFor: LooksFor,
+		Status:   checks.NotTested,
+		Notes: fmt.Sprintf("provenance manifest asserts lineage claim %q, but no base model was supplied (set SOCAIR_TENSOR_REFERENCE to verify it). It compares weights only: it says nothing about whether the reference model is safe.",
+			claim.Kind),
+	}
+}
+
+// InspectWithClaim compares the artifact's tensor manifest against a reference
+// manifest and enforces an explicit provenance lineage_claim. A positive
+// contradiction of the explicit claim is a FAIL (weight-claim-violated).
+func InspectWithClaim(art *tensors.Manifest, artErr error, ref *tensors.Manifest, refName string, claim *tensors.ClaimSpec) checks.Result {
+	if claim == nil {
+		return Inspect(art, artErr, ref, refName)
+	}
+	r := checks.Result{Name: Name, LooksFor: LooksFor}
+	against := "against " + refName
+	if ref.Artifact.Name != "" {
+		against += ", which describes " + ref.Artifact.Name
+	}
+	stopped := "It compares weights only: it says nothing about whether the reference model is safe."
+	if artErr != nil {
+		r.Status = checks.NotTested
+		r.Notes = "the artifact's tensors were not read (" + artErr.Error() + "), so lineage claim " + claim.Kind + " was not checked " + against + ". " + stopped
+		return r
+	}
+	if len(art.Tensors) == 0 && len(art.Unread) == 0 {
+		r.Status = checks.NotTested
+		r.Notes = "the artifact holds no GGUF or safetensors tensors, so lineage claim " + claim.Kind + " was not checked " + against + ". " + stopped
+		return r
+	}
+	cm := tensors.BuildChangeMap(tensors.Compare(art, ref))
+	return gradeClaim(against, *claim, cm)
+}
+
+// InspectLineageWithClaim grades a weight-level LineageReport against an
+// explicit provenance lineage_claim. A positive contradiction is a FAIL
+// (weight-claim-violated); cross-format or quantized gaps stay NOT_TESTED;
+// without a claim it delegates to InspectLineage.
+func InspectLineageWithClaim(rep *tensors.LineageReport, repErr error, refName string, claim *tensors.ClaimSpec) checks.Result {
+	if claim == nil {
+		return InspectLineage(rep, repErr, refName)
+	}
+	r := checks.Result{Name: Name, LooksFor: LooksFor}
+	against := "against " + refName
+	if rep != nil && rep.Reference.Name != "" {
+		against += ", which describes " + rep.Reference.Name
+	}
+	stopped := "It compares weights only: it says nothing about whether the reference model is safe."
+	if repErr != nil {
+		r.Status = checks.NotTested
+		r.Notes = "weight lineage was not compared " + against + " (" + repErr.Error() + "), so lineage claim " + claim.Kind + " was not checked. " + stopped
+		return r
+	}
+	if rep == nil || (rep.Paired == 0 && len(rep.UnmatchedArtifact) == 0 && len(rep.UnmatchedRef) == 0) {
+		r.Status = checks.NotTested
+		r.Notes = "no tensors paired " + against + ", so lineage claim " + claim.Kind + " was not checked. " + stopped
+		return r
+	}
+	cm := tensors.BuildChangeMapFromLineage(rep)
+	return gradeClaim(against, *claim, cm)
+}
+
+func gradeClaim(against string, claim tensors.ClaimSpec, cm tensors.ChangeMap) checks.Result {
+	r := checks.Result{Name: Name, LooksFor: LooksFor}
+	stopped := "It compares weights only: it says nothing about whether the reference model is safe."
+	cr := tensors.EvaluateClaim(claim, cm)
+	if len(cr.Violations) > 0 {
+		r.Status = checks.Fail
+		for _, v := range cr.Violations {
+			r.Findings = appendFinding(r.Findings, checks.Finding{
+				Pattern: "weight-claim-violated",
+				Span:    v.Tensor,
+				Detail:  v.Reason,
+			})
+		}
+		note := fmt.Sprintf("Compared %s: %s", against, cr.Summary)
+		if len(cr.Violations) > len(r.Findings) {
+			note += fmt.Sprintf("; %d more violation(s) are not listed", len(cr.Violations)-len(r.Findings))
+		}
+		r.Notes = note + ". " + stopped
+		return r
+	}
+	if cr.Undecided != "" {
+		r.Status = checks.NotTested
+		r.Notes = fmt.Sprintf("Compared %s: %s. %s", against, cr.Undecided, stopped)
+		return r
+	}
+	r.Status = checks.Pass
+	r.Notes = fmt.Sprintf("Compared %s: %s. %s", against, cr.Summary, stopped)
+	return r
+}
+
 // quantizedCount counts the entries whose tensor, on its own side, is in a
 // type with no exact float encoding (no values hash), such as Q4_K.
 func quantizedCount(art, ref *tensors.Manifest, es []tensors.Entry) int {

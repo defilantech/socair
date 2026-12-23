@@ -36,7 +36,7 @@ import (
 )
 
 // CheckSetVersion names the set of checks this engine runs.
-const CheckSetVersion = "tier1/0.17"
+const CheckSetVersion = "tier1/0.18"
 
 // Version is the socair version: "dev" in a source build, the release tag
 // in a release build (scripts/build-release.sh sets it with -ldflags -X).
@@ -328,13 +328,18 @@ func scanFile(path string, mode Mode, start time.Time, refs *references, in Inpu
 	if row, ok := refs.licenseRow(ident, singleFileLicenseNote(id.Format, ggufErr)); ok {
 		results = append(results, row)
 	}
-	if row, ok := refs.tensorRow(path, mode == ModeFull, func() (*tensors.Manifest, error) {
+	if row, ok := refs.tensorRow(path, mode == ModeFull, boundClaim(provOpts), func() (*tensors.Manifest, error) {
 		if mode != ModeFull {
 			return nil, errors.New("a header-only scan reads no tensor data")
 		}
 		return tensors.File(path, id.SHA256)
 	}); ok {
 		results = append(results, row)
+	}
+	if id.Format == "GGUF" || id.Format == "safetensors" {
+		if row, ok := refs.lineageRow(path, mode == ModeFull, ident.BaseModels); ok {
+			results = append(results, row)
+		}
 	}
 	if row, ok := refs.intakeRow(d, func() intake.Facts {
 		f := intake.Identify(path)
