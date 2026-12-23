@@ -113,19 +113,24 @@ func TestSlowSteadyDownloadCompletes(t *testing.T) {
 	t.Setenv("SOCAIR_EGRESS", "")
 	want, sha := fixtureSHA(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
 		fl := w.(http.Flusher)
-		chunk := (len(want) + 7) / 8
+		chunk := max(1, (len(want)+29)/30)
 		for i := 0; i < len(want); i += chunk {
 			end := min(i+chunk, len(want))
 			w.Write(want[i:end])
 			fl.Flush()
-			time.Sleep(150 * time.Millisecond)
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
 		}
 	}))
 	defer srv.Close()
 
 	s, _ := Init(t.TempDir())
-	pol := EgressPolicy{Allow: []string{"127.0.0.1"}, Endpoint: srv.URL, Timeout: 800 * time.Millisecond}
+	pol := EgressPolicy{Allow: []string{"127.0.0.1"}, Endpoint: srv.URL, Timeout: time.Second}
 	start := time.Now()
 	if _, err := Pull(context.Background(), s, s.StagingPath(sha), "org/name", "main", sha, pol); err != nil {
 		t.Fatalf("a steady download longer than the budget must complete: %v", err)
