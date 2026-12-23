@@ -1,0 +1,25 @@
+{{- if .Values.oci.enabled }}
+{{- include "socair.validate" . }}
+# The read-only OCI distribution endpoint only (docs/oci-endpoint.md); the
+# read-write API is never behind this Service. The NetworkPolicy admits
+# oci.ingressFrom.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "socair.ociName" . }}
+  labels:
+    {{- include "socair.labels" . | nindent 4 }}
+  {{- with .Values.oci.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "socair.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: oci
+      port: {{ .Values.oci.port }}
+      targetPort: oci
+      protocol: TCP
+{{- end }}

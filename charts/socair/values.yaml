@@ -143,6 +143,36 @@ hub:
       memory: 64Mi
     limits: {}
 
+# A read-only OCI Distribution v1.1 + Referrers API endpoint for inference
+# servers and OCI clients (`socair airlock serve-oci`, docs/oci-endpoint.md).
+# Off by default. On, it runs as a sidecar container that mounts the store
+# read-only, behind its own Service, and the NetworkPolicy admits only the
+# peers in oci.ingressFrom.
+oci:
+  enabled: false
+  # The container port, and the Service's port.
+  port: 8082
+  # Serve authorized models only, never one promoted with conditions
+  # (--authorized-only).
+  authorizedOnly: false
+  service:
+    annotations: {}
+  # The peers that may reach the OCI endpoint. By default, pods labelled
+  # socair.ai/oci-client=true in namespaces labelled the same way. It may not
+  # be empty, which would admit everything.
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          socair.ai/oci-client: "true"
+      podSelector:
+        matchLabels:
+          socair.ai/oci-client: "true"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits: {}
+
 resources:
   requests:
     cpu: 500m

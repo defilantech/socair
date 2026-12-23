@@ -234,6 +234,7 @@ Real-corpus gates, run before and after a detection change (see "False positives
 - The signed inventory snapshot (`socair airlock export`, `socair inventory verify`) is `internal/inventory`.
 - `socair airlock recheck` (`airlock/recheck.go`) re-examines `clean/` against what a scan would use now: every model's hashes against the feed's and the local denylist (no bytes read), and a rescan of the clean bytes when the attestation's check set is not this socair's, or with `--rescan`. A model that would now be withheld is flagged in `clean/<sha256>/recheck.json` and its stage becomes `flagged`; a flag clears only when a later recheck re-examines what it rests on.
 - `socair airlock serve-hub` (`airlock/hub.go`, `docs/hub-endpoint.md`) serves admitted entries read-only over the Hugging Face Hub API for `HF_ENDPOINT`: admission is re-derived per request (`Store.AdmittedEntry`), only attested paths are served, opened through `os.Root`, and a whole download's last byte is sent only if the file hashes to the attestation.
+- `socair airlock serve-oci` (`airlock/oci.go`, `docs/oci-endpoint.md`) serves the same admitted entries read-only over OCI Distribution v1.1 and the Referrers API (ModelPack raw layers, plus each entry's verified `attestation.dsse.json` as an OCI referrer), enforcing the same admission, `os.Root`, and streaming hash-verification invariants.
 
 ### Conversion
 
@@ -271,7 +272,7 @@ Real-corpus gates, run before and after a detection change (see "False positives
 - The image copies the release binaries from `scripts/build-release.sh` (it compiles no Go) plus the wizard build, on distroless as uid 65532.
 - Because the API has no authentication, the chart binds it to the pod's loopback with no Service (operators use `kubectl port-forward`, so RBAC is the gate), probes with `socair health`, and fails the install if `service.enabled` lacks `service.authenticatingProxy`.
 - A NetworkPolicy denies all traffic unless `pull.enabled` (which also drops `SOCAIR_EGRESS=deny`).
-- `scanRoots` become `--scan-root` args (the install fails on `/`). `hub.enabled` (off by default) runs `airlock serve-hub` as a second container with the store mounted read-only, behind a Service for its port, and the NetworkPolicy admits only `hub.ingressFrom`.
+- `scanRoots` become `--scan-root` args (the install fails on `/`). `hub.enabled` and `oci.enabled` (both off by default) run `airlock serve-hub` and `airlock serve-oci` as sidecar containers with the store mounted read-only, each behind its own Service, with the NetworkPolicy admitting only `hub.ingressFrom` / `oci.ingressFrom`.
 - Trust keys can come from ConfigMaps of `*.pub`, LLMKube's format. A tag's release workflow pushes and attests the image and the chart to GHCR.
 - Keep the chart's defaults safe: its unit tests pin them.
 

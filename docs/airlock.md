@@ -79,6 +79,7 @@ socair airlock feed accept <feed dir> --keys <key.pub|dir> --reason <why>
 socair airlock log [--verify [--expect-head <head>]]
 socair airlock export --out <dir> [--key <operator.key>]
 socair airlock serve-hub [--addr 127.0.0.1:8081] [--allow-public] [--authorized-only]
+socair airlock serve-oci [--addr 127.0.0.1:8082] [--allow-public] [--authorized-only]
 ```
 
 Every command also takes `--store <path>`.
@@ -219,6 +220,10 @@ Every command also takes `--store <path>`.
   It serves only what `Store.Assess` admits now and no recheck has flagged,
   only the files each attestation lists, and nothing from `incoming/`. See
   [hub-endpoint.md](hub-endpoint.md).
+- `serve-oci` serves the same admitted models read-only over OCI Distribution
+  v1.1 and the Referrers API (CNCF ModelPack raw layers, plus each entry's
+  signed `attestation.dsse.json` as an OCI referrer). See
+  [oci-endpoint.md](oci-endpoint.md).
 
 ## The promotion gate
 

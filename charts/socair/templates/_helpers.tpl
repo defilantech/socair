@@ -62,6 +62,11 @@ SOCAIR_API_ALLOW_PUBLIC=1 (docs/api.md).
 {{- printf "%s-hub" (include "socair.fullname" . | trunc 59 | trimSuffix "-") }}
 {{- end }}
 
+{{/* The OCI endpoint's Service: the release's name with -oci, within 63 characters. */}}
+{{- define "socair.ociName" -}}
+{{- printf "%s-oci" (include "socair.fullname" . | trunc 59 | trimSuffix "-") }}
+{{- end }}
+
 {{- define "socair.storeClaim" -}}
 {{- default (printf "%s-store" (include "socair.fullname" .)) .Values.persistence.existingClaim }}
 {{- end }}
@@ -85,6 +90,20 @@ SOCAIR_API_ALLOW_PUBLIC=1 (docs/api.md).
 {{- end }}
 {{- if eq (int .Values.hub.port) 8080 }}
 {{- fail "hub.port 8080 is the API's port; choose another." }}
+{{- end }}
+{{- end }}
+{{- if .Values.oci.enabled }}
+{{- if not .Values.networkPolicy.enabled }}
+{{- fail "oci.enabled serves models over a Service with no authentication of its own, and the NetworkPolicy decides who reaches it: keep networkPolicy.enabled=true and set oci.ingressFrom to your inference pods." }}
+{{- end }}
+{{- if not .Values.oci.ingressFrom }}
+{{- fail "oci.ingressFrom is empty, which would admit every pod: name the peers that may pull models, such as the default socair.ai/oci-client=true labels." }}
+{{- end }}
+{{- if eq (int .Values.oci.port) 8080 }}
+{{- fail "oci.port 8080 is the API's port; choose another." }}
+{{- end }}
+{{- if and .Values.hub.enabled (eq (int .Values.oci.port) (int .Values.hub.port)) }}
+{{- fail "oci.port matches hub.port; choose distinct ports when both endpoints are enabled." }}
 {{- end }}
 {{- end }}
 {{- if and .Values.trust.trustedKeysConfigMap (eq .Values.trust.trustedKeysConfigMap .Values.trust.acceptorKeysConfigMap) }}
