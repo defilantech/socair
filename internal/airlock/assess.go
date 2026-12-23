@@ -8,25 +8,28 @@ import (
 
 	"github.com/defilantech/socair/internal/acceptance"
 	"github.com/defilantech/socair/internal/attest"
+	"github.com/defilantech/socair/internal/leadreview"
 	"github.com/defilantech/socair/internal/report"
 )
 
-// ErrAcceptanceExpired marks a conditional attestation whose acceptance has
-// lapsed. Assess returns the Assessment with it, so a caller can still show
-// what was accepted and when it expired.
+// ErrAcceptanceExpired marks a conditional attestation whose acceptance or
+// internal LEAD review has lapsed. Assess returns the Assessment with it, so a
+// caller can still show what was accepted/reviewed and when it expired.
 var ErrAcceptanceExpired = errors.New("acceptance expired")
 
 // Assessment is an attestation that passed the gate's checks: a signature by
 // a trusted key, the issuer the store names for it, and for a conditional
-// attestation a current acceptance by a trusted acceptor key.
+// attestation a current acceptance (for NOT_TESTED rows) and/or internal LEAD
+// review (for LEAD rows) by trusted keys distinct from the operator's.
 type Assessment struct {
 	Verified        *attest.Verified
 	SHA256          string
 	State           string
 	Issuer          string
 	IssuerConfirmed bool
-	// Acceptance and Expires are set for authorized_with_conditions only.
+	// Acceptance, LeadReview, and Expires are set for authorized_with_conditions only.
 	Acceptance *acceptance.Acceptance
+	LeadReview *leadreview.Review
 	Expires    time.Time
 }
 
@@ -52,29 +55,63 @@ func (s *Store) Assess(envelope []byte, at time.Time) (*Assessment, error) {
 	if a.State != report.StateAuthorizedWithConditions {
 		return a, nil
 	}
-	// An acceptance covers its gaps only until it expires. Verify has already
-	// required an RFC 3339 expiry; a lapsed one needs a fresh scan and a
-	// fresh acceptance.
-	exp, err := time.Parse(time.RFC3339, pa.AcceptanceExpires)
-	if err != nil {
-		return nil, fmt.Errorf("acceptance expiry %q cannot be enforced", pa.AcceptanceExpires)
+	hasNotTested := false
+	hasLead := false
+	for _, c := range v.Document.Checks {
+		if c.Status == report.StatusNotTested {
+			hasNotTested = true
+		}
+		if c.Status == report.StatusLead {
+			hasLead = true
+		}
 	}
-	a.Expires = exp
-	if !at.Before(exp) {
-		return a, fmt.Errorf("%w: the acceptance by %s of %d untested surface(s) expired at %s; re-scan and re-accept",
-			ErrAcceptanceExpired, pa.AcceptedBy, len(pa.AcceptedSurfaces), exp.UTC().Format(time.RFC3339))
+	if hasNotTested || len(pa.AcceptedSurfaces) > 0 {
+		exp, err := time.Parse(time.RFC3339, pa.AcceptanceExpires)
+		if err != nil {
+			return nil, fmt.Errorf("acceptance expiry %q cannot be enforced", pa.AcceptanceExpires)
+		}
+		a.Expires = exp
+		if !at.Before(exp) {
+			return a, fmt.Errorf("%w: the acceptance by %s of %d untested surface(s) expired at %s; re-scan and re-accept",
+				ErrAcceptanceExpired, pa.AcceptedBy, len(pa.AcceptedSurfaces), exp.UTC().Format(time.RFC3339))
+		}
+		// The acceptance must be the acceptor's own signature, from a key in
+		// acceptor-keys, never the operator's.
+		acceptors, err := s.AcceptorKeys()
+		if err != nil {
+			return nil, err
+		}
+		acc, err := attest.VerifyAcceptance(v, acceptors, at)
+		if err != nil {
+			return nil, fmt.Errorf("the conditional attestation's acceptance does not hold: %w", err)
+		}
+		a.Acceptance = acc
 	}
-	// The acceptance must be the acceptor's own signature, from a key in
-	// acceptor-keys, never the operator's.
-	acceptors, err := s.AcceptorKeys()
-	if err != nil {
-		return nil, err
+	if hasLead || pa.HasLeadReview() {
+		exp, err := time.Parse(time.RFC3339, pa.ReviewExpires)
+		if err != nil {
+			return nil, fmt.Errorf("LEAD review expiry %q cannot be enforced", pa.ReviewExpires)
+		}
+		if a.Expires.IsZero() || exp.Before(a.Expires) {
+			a.Expires = exp
+		}
+		if !at.Before(exp) {
+			return a, fmt.Errorf("%w: the internal LEAD review by %s of %d LEAD row(s) expired at %s; re-scan and re-review",
+				ErrAcceptanceExpired, pa.ReviewedBy, len(pa.ReviewedLeads), exp.UTC().Format(time.RFC3339))
+		}
+		reviewers, err := s.ReviewerKeys()
+		if err != nil {
+			return nil, err
+		}
+		lr, err := attest.VerifyLeadReview(v, reviewers, at)
+		if err != nil {
+			return nil, fmt.Errorf("the conditional attestation's LEAD review does not hold: %w", err)
+		}
+		if a.Acceptance != nil && lr.KeyID == a.Acceptance.KeyID {
+			return nil, errors.New("the LEAD review is signed by the same key as the acceptance; reviewer and acceptor keys must be distinct")
+		}
+		a.LeadReview = lr
 	}
-	acc, err := attest.VerifyAcceptance(v, acceptors, at)
-	if err != nil {
-		return nil, fmt.Errorf("the conditional attestation's acceptance does not hold: %w", err)
-	}
-	a.Acceptance = acc
 	return a, nil
 }
 

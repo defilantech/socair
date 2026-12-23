@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/defilantech/socair/internal/attest"
@@ -97,8 +98,17 @@ func Promote(s *Store, artifactPath, envelopePath string) (Event, error) {
 	detail := "clean attestation " + issuerNote + ", signed by " + attest.ShortID(v.KeyID)
 	if conditional {
 		outcome = OutcomeConditional
-		detail = fmt.Sprintf("authorized with conditions accepted by %s (signed acceptance, acceptor key %s) on %d surface(s) until %s, attestation %s, signed by %s",
-			a.Acceptance.AcceptedBy, attest.ShortID(a.Acceptance.KeyID), len(pa.AcceptedSurfaces), a.Expires.UTC().Format(time.RFC3339), issuerNote, attest.ShortID(v.KeyID))
+		var parts []string
+		if a.Acceptance != nil {
+			parts = append(parts, fmt.Sprintf("accepted by %s (signed acceptance, acceptor key %s) on %d surface(s) until %s",
+				a.Acceptance.AcceptedBy, attest.ShortID(a.Acceptance.KeyID), len(pa.AcceptedSurfaces), a.Acceptance.Expires))
+		}
+		if a.LeadReview != nil {
+			parts = append(parts, fmt.Sprintf("LEADs cleared by internal review by %s (reviewer key %s) on %d row(s) until %s",
+				a.LeadReview.ReviewedBy, attest.ShortID(a.LeadReview.KeyID), len(pa.ReviewedLeads), a.LeadReview.Expires))
+		}
+		detail = fmt.Sprintf("authorized with conditions %s, attestation %s, signed by %s",
+			strings.Join(parts, "; "), issuerNote, attest.ShortID(v.KeyID))
 	}
 	if already, _ := sameBytes(filepath.Join(clean, attestationEnvelope), envelope); already {
 		detail += "; already promoted"

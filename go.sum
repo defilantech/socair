@@ -1,5 +1,9 @@
 github.com/defilantech/socair-verify v0.1.0 h1:UzZqRiidbpb6NyyKOGj6BN8w99KeBqOiwlqWT4c0D0s=
 github.com/defilantech/socair-verify v0.1.0/go.mod h1:GY/MbatfrkJ9Pkh3/oKmYuevQauiyr+F1nuWFunIKp0=
+github.com/defilantech/socair-verify v0.1.1-0.20261222235114-9fd66ace907c h1:ouOMqSChYB4+FHFQwesRPyjOCE84NPBA2ksMHTbrcDQ=
+github.com/defilantech/socair-verify v0.1.1-0.20261222235114-9fd66ace907c/go.mod h1:GY/MbatfrkJ9Pkh3/oKmYuevQauiyr+F1nuWFunIKp0=
+github.com/defilantech/socair-verify v0.2.0 h1:/at+6a7u3FEcnfLF1xrhKwNapntoMQxrm+O3atEUNrU=
+github.com/defilantech/socair-verify v0.2.0/go.mod h1:GY/MbatfrkJ9Pkh3/oKmYuevQauiyr+F1nuWFunIKp0=
 github.com/dlclark/regexp2 v1.11.0 h1:G/nrcoOa7ZXlpoa/91N3X7mM3r8eIlMBBJZvsz/mxKI=
 github.com/dlclark/regexp2 v1.11.0/go.mod h1:DHkYz0B9wPfa6wondMfaivmHpzrQ3v9q8cnmRbL6yW8=
 github.com/go-pdf/fpdf v0.9.0 h1:PPvSaUuo1iMi9KkaAn90NuKi+P4gwMedWPHhj8YlJQw=

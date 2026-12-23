@@ -11,6 +11,7 @@ import (
 
 	"fmt"
 	"github.com/defilantech/socair/internal/acceptance"
+	"github.com/defilantech/socair/internal/leadreview"
 	"github.com/defilantech/socair/internal/modeldir"
 	"strings"
 	"time"
@@ -410,10 +411,23 @@ type PromotionAuthorization struct {
 	// ReviewedDocumentHash is the document hash of the withheld report the
 	// acceptor reviewed and signed over.
 	ReviewedDocumentHash string `json:"reviewed_document_hash,omitempty"`
+	// Internal LEAD review (#158): a distinct reviewer key clears LEAD rows
+	// (never FAIL rows) with a signed review, shown as cleared by internal
+	// review and never as PASS.
+	ReviewedLeads          []string                  `json:"reviewed_leads,omitempty"`
+	ReviewedBy             string                    `json:"reviewed_by,omitempty"`
+	ReviewedAt             string                    `json:"reviewed_at,omitempty"`
+	ReviewExpires          string                    `json:"review_expires,omitempty"`
+	LeadReview             string                    `json:"lead_review,omitempty"`
+	LeadReviewDocumentHash string                    `json:"lead_review_document_hash,omitempty"`
+	ReviewedFiles          []leadreview.ReviewedFile `json:"reviewed_files,omitempty"`
 }
 
 // Signed reports whether the acceptance carries the acceptor's signature.
 func (pa PromotionAuthorization) Signed() bool { return pa.Acceptance != "" }
+
+// HasLeadReview reports whether the report carries a signed internal LEAD review.
+func (pa PromotionAuthorization) HasLeadReview() bool { return pa.LeadReview != "" }
 
 // Accepted returns the surfaces an acceptance covers. Only an
 // authorized_with_conditions report accepts anything, so for every other
@@ -687,16 +701,45 @@ func validatePromotion(d *Document) []string {
 	}
 
 	if pa.State == StateAuthorizedWithConditions {
-		if strings.TrimSpace(pa.AcceptedBy) == "" {
-			problems = append(problems, "promotion_authorization: authorized_with_conditions needs accepted_by")
+		hasNotTested := false
+		hasLead := false
+		for _, c := range d.Checks {
+			if c.Status == StatusNotTested {
+				hasNotTested = true
+			}
+			if c.Status == StatusLead {
+				hasLead = true
+			}
 		}
-		if len(pa.AcceptedSurfaces) == 0 {
-			problems = append(problems, "promotion_authorization: authorized_with_conditions needs accepted_surfaces")
+		if !hasNotTested && !hasLead {
+			problems = append(problems, "promotion_authorization: authorized_with_conditions needs NOT_TESTED or LEAD rows")
 		}
-		// An acceptance whose expiry cannot be parsed cannot be enforced, so
-		// it is not an acceptance.
-		if _, err := time.Parse(time.RFC3339, pa.AcceptanceExpires); err != nil {
-			problems = append(problems, fmt.Sprintf("promotion_authorization: authorized_with_conditions needs an RFC 3339 acceptance_expires, got %q", pa.AcceptanceExpires))
+		if hasNotTested {
+			if strings.TrimSpace(pa.AcceptedBy) == "" {
+				problems = append(problems, "promotion_authorization: authorized_with_conditions needs accepted_by")
+			}
+			if len(pa.AcceptedSurfaces) == 0 {
+				problems = append(problems, "promotion_authorization: authorized_with_conditions needs accepted_surfaces")
+			}
+			// An acceptance whose expiry cannot be parsed cannot be enforced, so
+			// it is not an acceptance.
+			if _, err := time.Parse(time.RFC3339, pa.AcceptanceExpires); err != nil {
+				problems = append(problems, fmt.Sprintf("promotion_authorization: authorized_with_conditions needs an RFC 3339 acceptance_expires, got %q", pa.AcceptanceExpires))
+			}
+		}
+		if hasLead {
+			if strings.TrimSpace(pa.ReviewedBy) == "" {
+				problems = append(problems, "promotion_authorization: authorized_with_conditions over LEAD rows needs reviewed_by")
+			}
+			if len(pa.ReviewedLeads) == 0 {
+				problems = append(problems, "promotion_authorization: authorized_with_conditions over LEAD rows needs reviewed_leads")
+			}
+			if _, err := time.Parse(time.RFC3339, pa.ReviewExpires); err != nil {
+				problems = append(problems, fmt.Sprintf("promotion_authorization: authorized_with_conditions over LEAD rows needs an RFC 3339 review_expires, got %q", pa.ReviewExpires))
+			}
+			if pa.LeadReview == "" {
+				problems = append(problems, "promotion_authorization: authorized_with_conditions over LEAD rows needs a signed lead_review")
+			}
 		}
 	}
 	if d.Header.RescanDue != "" {
@@ -705,9 +748,8 @@ func validatePromotion(d *Document) []string {
 		}
 	}
 	problems = append(problems, validateAcceptance(d)...)
-	// Only authorized_with_conditions accepts anything. A withheld report's
-	// gaps are its NOT_TESTED rows; listing them as accepted surfaces would
-	// tell a reader someone accepted them.
+	problems = append(problems, validateLeadReview(d)...)
+	// Only authorized_with_conditions accepts gaps or clears LEADs.
 	if pa.State != StateAuthorizedWithConditions {
 		if len(pa.AcceptedSurfaces) > 0 {
 			problems = append(problems, fmt.Sprintf("promotion_authorization: a report in state %q must not carry accepted_surfaces; only authorized_with_conditions accepts", pa.State))
@@ -715,14 +757,17 @@ func validatePromotion(d *Document) []string {
 		if pa.AcceptedBy != "" || pa.AcceptedAt != "" || pa.AcceptanceExpires != "" {
 			problems = append(problems, fmt.Sprintf("promotion_authorization: a report in state %q must not carry accepted_by, accepted_at, or acceptance_expires", pa.State))
 		}
+		if len(pa.ReviewedLeads) > 0 || pa.ReviewedBy != "" || pa.ReviewedAt != "" || pa.ReviewExpires != "" || pa.LeadReview != "" {
+			problems = append(problems, fmt.Sprintf("promotion_authorization: a report in state %q must not carry internal LEAD review fields; only authorized_with_conditions carries one", pa.State))
+		}
 	}
 	return append(problems, validateStateAgainstChecks(d)...)
 }
 
 // validateStateAgainstChecks binds the promotion state to the check rows. The
 // airlock admits a validating document, so the state must follow from the
-// checks, not merely agree with its own fields: an edited state over a FAIL or
-// an unaccepted gap is a forged ticket.
+// checks, not merely agree with its own fields: an edited state over a FAIL,
+// an unaccepted gap, or an unreviewed LEAD is a forged ticket.
 func validateStateAgainstChecks(d *Document) []string {
 	pa := d.PromotionAuthorization
 	if pa.State != StateAuthorized && pa.State != StateAuthorizedWithConditions {
@@ -737,11 +782,20 @@ func validateStateAgainstChecks(d *Document) []string {
 	for _, s := range pa.AcceptedSurfaces {
 		accepted[s] = true
 	}
+	reviewed := make(map[string]bool, len(pa.ReviewedLeads))
+	for _, s := range pa.ReviewedLeads {
+		reviewed[s] = true
+	}
 	for _, c := range d.Checks {
 		switch c.Status {
-		case StatusFail, StatusLead:
+		case StatusFail:
 			problems = append(problems, fmt.Sprintf(
-				"promotion_authorization: state %q over %s row %q; a FAIL or LEAD withholds promotion, and no acceptance clears it", pa.State, c.Status, c.Name))
+				"promotion_authorization: state %q over FAIL row %q; a FAIL withholds promotion, and no acceptance or review clears it", pa.State, c.Name))
+		case StatusLead:
+			if pa.State == StateAuthorized || !reviewed[c.Name] || pa.LeadReview == "" {
+				problems = append(problems, fmt.Sprintf(
+					"promotion_authorization: state %q over unreviewed LEAD row %q; a LEAD needs a signed internal review", pa.State, c.Name))
+			}
 		case StatusNotTested:
 			if pa.State == StateAuthorized {
 				problems = append(problems, fmt.Sprintf(
@@ -822,5 +876,49 @@ func validateAcceptance(d *Document) []string {
 	add(a.AcceptedBy == pa.AcceptedBy, "names another acceptor than accepted_by")
 	add(a.AcceptedAt == pa.AcceptedAt, "disagrees with accepted_at")
 	add(a.Expires == pa.AcceptanceExpires, "disagrees with acceptance_expires")
+	return problems
+}
+
+// validateLeadReview holds an embedded signed internal LEAD review to the
+// report that carries it: same artifact, same reviewed document, exact LEAD
+// rows, and matching reviewer metadata.
+func validateLeadReview(d *Document) []string {
+	pa := d.PromotionAuthorization
+	if pa.LeadReview == "" {
+		if pa.LeadReviewDocumentHash != "" {
+			return []string{"promotion_authorization: lead_review_document_hash without a signed lead_review"}
+		}
+		return nil
+	}
+	if pa.State != StateAuthorizedWithConditions {
+		return []string{fmt.Sprintf("promotion_authorization: a signed lead_review on a report whose state is %q", pa.State)}
+	}
+	raw, err := base64.StdEncoding.DecodeString(pa.LeadReview)
+	if err != nil {
+		return []string{"promotion_authorization.lead_review is not base64"}
+	}
+	lr, err := leadreview.Parse(raw)
+	if err != nil {
+		return []string{"promotion_authorization.lead_review: " + err.Error()}
+	}
+	var leadRows []string
+	for _, c := range d.Checks {
+		if c.Status == StatusLead {
+			leadRows = append(leadRows, c.Name)
+		}
+	}
+	var problems []string
+	add := func(ok bool, what string) {
+		if !ok {
+			problems = append(problems, "promotion_authorization: the signed LEAD review "+what)
+		}
+	}
+	add(lr.ArtifactSHA256 == strings.ToLower(d.Artifact.SHA256), "is for another artifact")
+	add(lr.ReviewedDocumentHash == pa.LeadReviewDocumentHash, "names another reviewed document")
+	add(leadreview.SameRows(lr.ReviewedLeads, leadRows), "does not clear exactly this report's LEAD rows")
+	add(leadreview.SameRows(lr.ReviewedLeads, pa.ReviewedLeads), "disagrees with reviewed_leads")
+	add(lr.ReviewedBy == pa.ReviewedBy, "names another reviewer than reviewed_by")
+	add(lr.ReviewedAt == pa.ReviewedAt, "disagrees with reviewed_at")
+	add(lr.Expires == pa.ReviewExpires, "disagrees with review_expires")
 	return problems
 }
