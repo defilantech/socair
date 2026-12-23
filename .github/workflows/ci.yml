@@ -55,6 +55,29 @@ jobs:
       - name: test (race detector)
         run: go test -race ./...
 
+  # Windows x64: exercises Windows ACL private-key checks, GetDiskFreeSpaceExW,
+  # LockFileEx, read-only snapshot cleanup, and cross-OS manifest digests.
+  windows:
+    runs-on: windows-latest
+    env:
+      GOFLAGS: -mod=vendor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      - name: module checksums
+        run: go mod verify
+      - name: build
+        run: go build ./...
+      - name: test
+        run: go test ./...
+      - name: test sigstore verifier
+        working-directory: tools/socair-sigstore
+        run: go test ./...
+
   # The chat-template check against real templates: the 73 that llama.cpp
   # ships in models/templates, at a pinned commit. Networked (it fetches that
   # directory), so it is kept out of the air-gap job above. The templates come

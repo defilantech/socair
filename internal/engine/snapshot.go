@@ -58,9 +58,13 @@ func snapshot(path string) (string, string, func(), error) {
 	if err != nil {
 		return "", "", nil, fmt.Errorf("create scan snapshot directory (set SOCAIR_SCAN_TMP to a volume with room): %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(tmp) }
-
 	dst := filepath.Join(tmp, filepath.Base(path))
+	cleanup := func() {
+		// On Windows, a 0400 file has the read-only attribute set, which
+		// causes os.RemoveAll to fail with "Access is denied" unless cleared.
+		_ = os.Chmod(dst, 0o600)
+		_ = os.RemoveAll(tmp)
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		cleanup()
