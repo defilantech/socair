@@ -230,7 +230,7 @@ func TestOCICatalogTagsAndPagination(t *testing.T) {
 	if err := json.Unmarshal(body, &cat); err != nil || len(cat.Repositories) != 1 {
 		t.Fatalf("paginated page 1: %v %v", cat.Repositories, err)
 	}
-	resp, body = raw(t, f.ociSrv, http.MethodGet, "/v2/_catalog?n=10&last="+cat.Repositories[0])
+	resp, _ = raw(t, f.ociSrv, http.MethodGet, "/v2/_catalog?n=10&last="+cat.Repositories[0])
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Link") != "" {
 		t.Fatalf("paginated page 2: status=%d link=%q", resp.StatusCode, resp.Header.Get("Link"))
 	}
