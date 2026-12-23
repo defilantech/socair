@@ -153,22 +153,32 @@ func inspectAll(templates map[string]string, nonString []string, o Options) chec
 	return r
 }
 
-// pathName FAILs a named template in a Hugging Face config whose name is a
-// path (CVE-2026-9856): transformers' save_pretrained writes each named
-// template to a file named after it, so a separator in the name writes
-// outside the save directory. Model directory templates are keyed
-// "<config>.json#<name>".
+// safeTemplateName restricts named chat-template keys to plain filename-safe
+// identifiers, blocking path traversal and directory separators (CVE-2026-9856).
+var safeTemplateName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// pathName FAILs a named template whose name is not a safe plain identifier
+// (CVE-2026-9856): transformers' save_pretrained writes each named template to
+// a file named after it, so separators or traversal sequences write outside
+// the save directory. Model directory templates are keyed "<config>.json#<name>";
+// GGUF named templates are keyed by the suffix of tokenizer.chat_template.<name>.
 func pathName(key string) (checks.Finding, bool) {
-	i := strings.Index(key, ".json#")
-	if i < 0 {
-		return checks.Finding{}, false
+	var name string
+	if i := strings.Index(key, ".json#"); i >= 0 {
+		name = key[i+len(".json#"):]
+	} else {
+		// File-backed templates in a model directory keep their relative path.
+		if key == "default" || strings.HasSuffix(key, ".jinja") || strings.HasSuffix(key, ".gotmpl") ||
+			strings.HasSuffix(key, ".json") || path.Base(key) == "ollama_system.txt" {
+			return checks.Finding{}, false
+		}
+		name = key
 	}
-	name := key[i+len(".json#"):]
-	if !strings.ContainsAny(name, "/\\\x00") {
+	if safeTemplateName.MatchString(name) && !strings.Contains(name, "..") {
 		return checks.Finding{}, false
 	}
 	return checks.Finding{Pattern: "template-name-path", Span: excerptS(fmt.Sprintf("%q", name)),
-		Detail: "a named template's name is a path; saving the tokenizer writes a file outside its directory (CVE-2026-9856)"}, true
+		Detail: "a named template's name is not a safe filename; saving the tokenizer can write a file outside its directory (CVE-2026-9856)"}, true
 }
 
 // maxTemplateBytes bounds the template the analyser reads. Real templates are

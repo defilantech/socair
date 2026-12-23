@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 )
 
 // maxTemplateFile bounds a template or tokenizer config read into memory.
@@ -67,6 +68,18 @@ func ChatTemplates(root string, files []File) (templates map[string]string, nonS
 			if err := json.Unmarshal(raw, &named); err == nil && len(named) > 0 {
 				for _, n := range named {
 					templates[f.Path+"#"+n.Name] = n.Template
+				}
+				continue
+			}
+			var byName map[string]string
+			if err := json.Unmarshal(raw, &byName); err == nil && len(byName) > 0 {
+				keys := make([]string, 0, len(byName))
+				for k := range byName {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					templates[f.Path+"#"+k] = byName[k]
 				}
 				continue
 			}

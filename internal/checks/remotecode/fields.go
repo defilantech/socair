@@ -53,7 +53,7 @@ func overrides(rel string, obj map[string]any) []override {
 		case map[string]any:
 			for _, k := range sortedKeys(x) {
 				switch {
-				case attnFields[k]:
+				case attnFields[k] || strings.HasSuffix(k, "_implementation_internal"):
 					for _, leaf := range stringLeaves("", x[k], depth) {
 						where := rel + ": " + prefix + k
 						if leaf.key != "" {

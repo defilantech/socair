@@ -27,6 +27,7 @@ import (
 	"github.com/defilantech/socair/internal/onnx"
 	"github.com/defilantech/socair/internal/openvino"
 	"github.com/defilantech/socair/internal/safetensors"
+	"github.com/defilantech/socair/internal/savedmodel"
 )
 
 // Validate parses the container header at path and reports a structural result.
@@ -53,11 +54,14 @@ func Validate(path string) checks.Result {
 		// A single file: the .bin beside it is not in the scan.
 		return validateOpenVINO(r, path, nil)
 	}
+	if errors.Is(err, gguf.ErrNotGGUF) && savedmodel.Sniff(path) {
+		return validateSavedModel(r, path)
+	}
 	if err != nil {
 		r.Status = checks.NotTested
 		switch {
 		case errors.Is(err, gguf.ErrNotGGUF):
-			r.Notes = "not a GGUF, safetensors, ONNX, OpenVINO IR, HDF5, or .keras artifact (unrecognized container)"
+			r.Notes = "not a GGUF, safetensors, ONNX, OpenVINO IR, HDF5, .keras, or TensorFlow SavedModel artifact (unrecognized container)"
 		default:
 			r.Notes = "could not parse structure: " + err.Error()
 		}

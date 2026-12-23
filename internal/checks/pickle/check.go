@@ -281,6 +281,10 @@ func inspect(path string, opts Options) (checks.Result, *scan) {
 		s.npyArray("array", fi.Size(), func() (io.ReadCloser, error) {
 			return io.NopCloser(io.NewSectionReader(f, 0, fi.Size())), nil
 		})
+	case compressedKind(head) != "":
+		ck := compressedKind(head)
+		kind = ck + "-compressed pickle"
+		scanCompressed(f, ck, &s)
 	default:
 		w, truncated := walkCapped(f)
 		if errors.Is(w.err, errNotPickle) && !truncated {
@@ -296,6 +300,9 @@ func inspect(path string, opts Options) (checks.Result, *scan) {
 		}
 		if strictGrammar {
 			s.rawStream(f, fi.Size())
+		}
+		if strings.HasSuffix(strings.ToLower(path), ".joblib") {
+			s.gaps = append(s.gaps, "joblib checkpoint is outside the tensors-only grammar")
 		}
 	}
 	return judge(r, kind, &s), &s
@@ -420,7 +427,7 @@ func plausible(gs []Global) []Global {
 
 // scanTar walks every tar entry that parses as a pickle: the legacy torch.save
 // tar layout keeps its pickles in entries named pickle, storages, and tensors.
-func scanTar(f *os.File, s *scan) {
+func scanTar(f io.Reader, s *scan) {
 	tr := tar.NewReader(f)
 	for i := 0; ; i++ {
 		h, err := tr.Next()
@@ -447,7 +454,9 @@ func scanTar(f *os.File, s *scan) {
 		}
 	}
 	if strictGrammar {
-		s.tarArchive(f)
+		if file, ok := f.(*os.File); ok {
+			s.tarArchive(file)
+		}
 	}
 }
 

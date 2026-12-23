@@ -24,7 +24,13 @@ import (
 // maxHeaderBytes caps the JSON header so a malformed length cannot drive an
 // unbounded allocation. It is the reference implementation's limit, so a
 // header the Rust loader accepts is not misread here as "not safetensors".
-const maxHeaderBytes = 100_000_000
+// maxTensors, maxMetadataBytes, and maxMetadataEntries bound header entries.
+const (
+	maxHeaderBytes     = 100_000_000
+	maxTensors         = 1 << 20
+	maxMetadataBytes   = 16 << 20
+	maxMetadataEntries = 65536
+)
 
 // dtypeBits is the element width of each safetensors dtype, from the
 // reference implementation. A dtype outside this table is not malformed (the
@@ -204,13 +210,21 @@ func parseHeader(raw []byte, fileSize int64) (*Manifest, error) {
 		DataBytes:    fileSize - 8 - n,
 	}
 
+	// Strict token-level inspection: reject trailing tokens, detect duplicate
+	// keys at top level and inside nested objects, enforce caps.
+	dups, trailing, err := inspectHeaderTokens(raw)
+	if err != nil {
+		return nil, fmt.Errorf("safetensors: header is not valid JSON: %w", err)
+	}
+	if trailing {
+		return nil, errors.New("safetensors: header has trailing data after the JSON object")
+	}
+	m.Duplicates = dups
+
 	var entries map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, fmt.Errorf("safetensors: header is not valid JSON: %w", err)
 	}
-	// Decoding into a map keeps only the last of a repeated key, so the
-	// repeats are found on the raw token stream.
-	m.Duplicates = duplicateTopLevelKeys(raw)
 
 	type span struct {
 		name       string
@@ -226,9 +240,13 @@ func parseHeader(raw []byte, fileSize int64) (*Manifest, error) {
 	for _, name := range names {
 		rawEntry := entries[name]
 		if name == "__metadata__" {
-			var meta map[string]string
-			if err := json.Unmarshal(rawEntry, &meta); err != nil {
-				m.Malformed = append(m.Malformed, "__metadata__ is not a string map")
+			if len(rawEntry) > maxMetadataBytes {
+				m.Malformed = append(m.Malformed, fmt.Sprintf("__metadata__ is %d bytes, over the %d-byte limit", len(rawEntry), maxMetadataBytes))
+				continue
+			}
+			meta, problem := parseMetadata(rawEntry)
+			if problem != "" {
+				m.Malformed = append(m.Malformed, problem)
 				continue
 			}
 			m.Metadata = meta
@@ -239,8 +257,14 @@ func parseHeader(raw []byte, fileSize int64) (*Manifest, error) {
 			continue
 		}
 
+		if m.TensorCount >= maxTensors {
+			m.Malformed = append(m.Malformed, fmt.Sprintf("tensor count exceeds the %d limit", maxTensors))
+			break
+		}
 		var e headerEntry
-		if err := json.Unmarshal(rawEntry, &e); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(rawEntry))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&e); err != nil {
 			m.Malformed = append(m.Malformed, name+": entry is not a tensor header")
 			continue
 		}
@@ -317,35 +341,129 @@ func parseHeader(raw []byte, fileSize int64) (*Manifest, error) {
 	return m, nil
 }
 
-// duplicateTopLevelKeys returns the keys repeated in a JSON object, sorted. It
-// walks tokens and skips each value whole, so nested objects are not mistaken
-// for top-level keys.
-func duplicateTopLevelKeys(raw []byte) []string {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil
+// parseMetadata decodes __metadata__ strictly: every value must be a JSON
+// string (Go's json.Unmarshal into map[string]string silently turns null into
+// ""), and the entry count is capped.
+func parseMetadata(raw []byte) (map[string]string, string) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil {
+		return nil, "__metadata__ is not a string map"
 	}
-	seen := make(map[string]bool)
-	dup := make(map[string]bool)
+	if len(rawMap) > maxMetadataEntries {
+		return nil, fmt.Sprintf("__metadata__ has %d entries, over the %d limit", len(rawMap), maxMetadataEntries)
+	}
+	out := make(map[string]string, len(rawMap))
+	for k, v := range rawMap {
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 || trimmed[0] != '"' {
+			return nil, "__metadata__ is not a string map"
+		}
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, "__metadata__ is not a string map"
+		}
+		out[k] = s
+	}
+	return out, ""
+}
+
+// inspectHeaderTokens walks the JSON header at token level to detect duplicate
+// keys (at top level and inside nested objects) and any trailing tokens after
+// the root object.
+func inspectHeaderTokens(raw []byte) (dups []string, trailing bool, err error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, false, err
+	}
+	if tok != json.Delim('{') {
+		return nil, false, errors.New("header must be a JSON object")
+	}
+	dupSet := map[string]bool{}
+	if err := scanObjectDups(dec, "", dupSet, 0); err != nil {
+		return nil, false, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return sortedKeys(dupSet), true, nil
+	}
+	return sortedKeys(dupSet), false, nil
+}
+
+func scanObjectDups(dec *json.Decoder, prefix string, dupSet map[string]bool, depth int) error {
+	if depth > 16 {
+		return errors.New("JSON nesting depth exceeds limit")
+	}
+	seen := map[string]bool{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
-			return sortedKeys(dup)
+			return err
 		}
 		k, ok := t.(string)
 		if !ok {
-			return sortedKeys(dup)
+			return errors.New("expected string key")
+		}
+		fullKey := k
+		if prefix != "" {
+			fullKey = prefix + "." + k
 		}
 		if seen[k] {
-			dup[k] = true
+			dupSet[fullKey] = true
 		}
 		seen[k] = true
-		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return sortedKeys(dup)
+		valTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch valTok {
+		case json.Delim('{'):
+			if err := scanObjectDups(dec, fullKey, dupSet, depth+1); err != nil {
+				return err
+			}
+		case json.Delim('['):
+			if err := skipArrayTokens(dec, depth+1); err != nil {
+				return err
+			}
 		}
 	}
-	return sortedKeys(dup)
+	endTok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if endTok != json.Delim('}') {
+		return errors.New("expected closing brace")
+	}
+	return nil
+}
+
+func skipArrayTokens(dec *json.Decoder, depth int) error {
+	if depth > 16 {
+		return errors.New("JSON nesting depth exceeds limit")
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case json.Delim('{'):
+			if err := scanObjectDups(dec, "", map[string]bool{}, depth+1); err != nil {
+				return err
+			}
+		case json.Delim('['):
+			if err := skipArrayTokens(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if endTok != json.Delim(']') {
+		return errors.New("expected closing bracket")
+	}
+	return nil
 }
 
 func sortedKeys(m map[string]bool) []string {

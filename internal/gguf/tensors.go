@@ -73,11 +73,13 @@ func TypeName(t uint32) string {
 
 // Limits on the tensor table, from llama.cpp, so a hostile header cannot
 // drive memory: GGML_MAX_DIMS is 4 and GGML_MAX_NAME is 64 bytes with its
-// terminator.
+// terminator. maxAlignment bounds general.alignment to prevent alignment
+// arithmetic overflows.
 const (
 	maxTensors    = 1 << 20
 	maxDims       = 4
 	maxTensorName = 63
+	maxAlignment  = uint64(1 << 30)
 )
 
 // readTensorInfos reads the tensor table that follows the metadata.
@@ -85,11 +87,14 @@ func readTensorInfos(r io.Reader, m *Manifest) error {
 	if m.TensorCount > maxTensors {
 		return fmt.Errorf("gguf: tensor count %d is over the %d limit", m.TensorCount, maxTensors)
 	}
+	if rem := remainingBytes(r, m.SizeBytes); rem >= 0 && m.TensorCount > uint64(rem)/minTensorEntryBytes {
+		return fmt.Errorf("gguf: tensor count %d exceeds remaining %d bytes", m.TensorCount, rem)
+	}
 	// Grow with the entries actually read, not the count the header claims:
 	// a few bytes claiming a million tensors must not cost a million slots.
 	m.Tensors = make([]TensorInfo, 0, min(m.TensorCount, 1024))
 	for i := uint64(0); i < m.TensorCount; i++ {
-		name, err := readString(r)
+		name, err := readStringBounded(r, m.SizeBytes)
 		if err != nil {
 			return fmt.Errorf("gguf: reading tensor %d name: %w", i, err)
 		}
@@ -127,6 +132,9 @@ func tensorBytes(t TensorInfo, g ggmlType) (uint64, string) {
 		}
 		n = lo
 	}
+	if len(t.Dims) == 0 && g.block > 1 {
+		return 0, fmt.Sprintf("tensor %q has 0 dimensions, which cannot fill a %s block of %d", t.Name, g.name, g.block)
+	}
 	if len(t.Dims) > 0 && t.Dims[0]%g.block != 0 {
 		return 0, fmt.Sprintf("tensor %q first dimension %d is not a multiple of the %s block of %d", t.Name, t.Dims[0], g.name, g.block)
 	}
@@ -159,11 +167,20 @@ func (m *Manifest) Span(t TensorInfo) (offset, size int64, err error) {
 	return start, int64(n), nil
 }
 
-func alignUp(n, a uint64) uint64 {
+func alignUpChecked(n, a uint64) (uint64, bool) {
 	if a == 0 {
-		return n
+		return n, true
 	}
-	return (n + a - 1) / a * a
+	rem := n % a
+	if rem == 0 {
+		return n, true
+	}
+	pad := a - rem
+	sum, carry := bits.Add64(n, pad, 0)
+	if carry != 0 {
+		return 0, false
+	}
+	return sum, true
 }
 
 // Layout is the verdict on a GGUF's tensor table.
@@ -185,8 +202,8 @@ type Layout struct {
 // section with only alignment padding between them and after the last.
 func (m *Manifest) ValidateLayout() Layout {
 	var l Layout
-	if m.Alignment == 0 || m.Alignment&(m.Alignment-1) != 0 {
-		l.Violations = append(l.Violations, fmt.Sprintf("general.alignment %d is not a power of two", m.Alignment))
+	if m.Alignment == 0 || m.Alignment&(m.Alignment-1) != 0 || m.Alignment > maxAlignment {
+		l.Violations = append(l.Violations, fmt.Sprintf("general.alignment %d is not a valid power of two", m.Alignment))
 		return l
 	}
 	type span struct {
@@ -194,6 +211,7 @@ func (m *Manifest) ValidateLayout() Layout {
 		begin, end uint64
 	}
 	var spans []span
+	var paddedTotal uint64
 	seen := map[string]bool{}
 	for _, t := range m.Tensors {
 		if seen[t.Name] {
@@ -216,7 +234,23 @@ func (m *Manifest) ValidateLayout() Layout {
 			l.Violations = append(l.Violations, problem)
 			continue
 		}
-		spans = append(spans, span{t.Name, t.Offset, t.Offset + size})
+		end, carry := bits.Add64(t.Offset, size, 0)
+		if carry != 0 {
+			l.Violations = append(l.Violations, fmt.Sprintf("tensor %q offset %d + size %d overflows uint64", t.Name, t.Offset, size))
+			continue
+		}
+		paddedSize, ok := alignUpChecked(size, m.Alignment)
+		if !ok {
+			l.Violations = append(l.Violations, fmt.Sprintf("tensor %q padded size overflows uint64", t.Name))
+			continue
+		}
+		var sumCarry uint64
+		paddedTotal, sumCarry = bits.Add64(paddedTotal, paddedSize, 0)
+		if sumCarry != 0 {
+			l.Violations = append(l.Violations, "sum of padded tensor sizes overflows uint64")
+			continue
+		}
+		spans = append(spans, span{t.Name, t.Offset, end})
 	}
 	if len(l.Violations) > 0 || len(l.Unverified) > 0 {
 		sort.Strings(l.Violations)
@@ -232,21 +266,33 @@ func (m *Manifest) ValidateLayout() Layout {
 	var at uint64
 	last := ""
 	for _, sp := range spans {
+		alignedAt, ok := alignUpChecked(at, m.Alignment)
+		if !ok {
+			l.Violations = append(l.Violations, fmt.Sprintf("aligned end offset after %q overflows uint64", last))
+			sort.Strings(l.Violations)
+			return l
+		}
 		switch {
 		case sp.begin < at:
 			l.Violations = append(l.Violations, fmt.Sprintf("tensor %q [%d,%d) overlaps %q, which runs to %d", sp.name, sp.begin, sp.end, last, at))
-		case sp.begin > alignUp(at, m.Alignment):
-			l.Violations = append(l.Violations, fmt.Sprintf("gap of %d unaccounted bytes before tensor %q", sp.begin-alignUp(at, m.Alignment), sp.name))
+		case sp.begin > alignedAt:
+			l.Violations = append(l.Violations, fmt.Sprintf("gap of %d unaccounted bytes before tensor %q", sp.begin-alignedAt, sp.name))
 		}
 		if sp.end > at {
 			at, last = sp.end, sp.name
 		}
 	}
+	alignedEnd, ok := alignUpChecked(at, m.Alignment)
+	if !ok {
+		l.Violations = append(l.Violations, "aligned end of tensor data overflows uint64")
+		sort.Strings(l.Violations)
+		return l
+	}
 	switch {
 	case at > dataBytes:
 		l.Truncated = fmt.Sprintf("tensor data runs to %d bytes but the data section holds %d", at, dataBytes)
-	case len(spans) > 0 && dataBytes > alignUp(at, m.Alignment):
-		l.Violations = append(l.Violations, fmt.Sprintf("%d bytes after the last tensor are not covered by any tensor", dataBytes-alignUp(at, m.Alignment)))
+	case len(spans) > 0 && dataBytes > alignedEnd:
+		l.Violations = append(l.Violations, fmt.Sprintf("%d bytes after the last tensor are not covered by any tensor", dataBytes-alignedEnd))
 	case len(spans) == 0 && dataBytes > m.Alignment:
 		l.Violations = append(l.Violations, fmt.Sprintf("%d data bytes but no tensors", dataBytes))
 	}

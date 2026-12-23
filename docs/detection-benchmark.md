@@ -42,29 +42,45 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   - in-the-wild malicious uploads;
   - the 7z-wrapped nullifAI samples;
   - the ShadowPickle corpus (arXiv 2607.17503).
-- **Few benign controls.** There are 20 controls. False positives on real
+- **Few benign controls.** There are 21 controls. False positives on real
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.15, 2026-12-12)
+## Socair (check set tier1/0.17, 2026-12-22)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
-| Chat template | 13 | 12 | 0 | 1 |
-| File inventory and payloads | 11 | 10 | 0 | 1 |
-| Format and structure | 14 | 11 | 3 | 0 |
+| Chat template | 14 | 13 | 0 | 1 |
+| File inventory and payloads | 14 | 13 | 0 | 1 |
+| Format and structure | 16 | 13 | 3 | 0 |
 | Hash, provenance, lineage | 1 | 1 | 0 | 0 |
 | Known-bad hash match | 1 | 1 | 0 | 0 |
-| Pickle opcode scan | 23 | 23 | 0 | 0 |
-| Remote code | 16 | 15 | 0 | 1 |
+| Pickle opcode scan | 24 | 24 | 0 | 0 |
+| Remote code | 19 | 18 | 0 | 1 |
 | Tensor reference | 2 | 2 | 0 | 0 |
-| Tokenizer config | 3 | 3 | 0 | 0 |
-| **All** | **84** | **78** | **3** | **3** |
+| Tokenizer config | 5 | 5 | 0 | 0 |
+| **All** | **96** | **90** | **3** | **3** |
 
-Benign controls flagged (FAIL or LEAD on any row): 0 of 20.
+Benign controls flagged (FAIL or LEAD on any row): 0 of 21.
 
 Five of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 73 of 84.
+with Socair's defaults it detects 85 of 96.
+
+Check set tier1/0.17 adds 12 attack cases and 1 control (`control-savedmodel`)
+covering reader CVE hardening (#166), validated weight-byte payload scanning
+(#164), and expanded format support (#165): `dir-tokenizer-bpe-merge-overflow`
+(CVE-2026-85670), `dir-tokenizer-url-tampered` (HiddenLayer 2026 tokenizer
+tampering), `dir-template-dict-path-traversal` (CVE-2026-9856 dict-keyed
+template traversal), `dir-symlink-escape` (snapshot symlink outside directory
+and HF cache blobs), `safetensors-weight-elf-lsb` (EvilModel F32 low-order
+mantissa ELF64), `dir-hydra-target-rce` (CVE-2025-23304 Hydra/NeMo `_target_`),
+`dir-yaml-unsafe-tag` (PyYAML `!!python/object/apply`),
+`dir-loader-script-requirements` (`Open-OSS/privacy-filter` external index URL
+in `requirements.txt`), `pickle-joblib-zlib-rce` (zlib-compressed `.joblib`),
+`savedmodel-pyfunc-rce` and `savedmodel-readfile-io` (TensorFlow
+`saved_model.pb`), and `dir-torchserve-mar-handler` (TorchServe `.mar` Python
+handler). All 12 are detected, `control-savedmodel` passes cleanly, and no
+earlier case changed outcome.
 
 Check set tier1/0.8 replaced the pickle row's import allowlist with a typed
 grammar (`socair-wo/1`, see [check-set.md](check-set.md)) and added three

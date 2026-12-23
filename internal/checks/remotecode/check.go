@@ -140,6 +140,7 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 		configs++
 		if obj, ok := v.(map[string]any); ok {
 			fields = append(fields, overrides(f.Path, obj)...)
+			fields = append(fields, jsonCodeTargets(f.Path, obj)...)
 		}
 		got, all := t.loaderRefs(f.Path, v)
 		if !all {
@@ -151,6 +152,7 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 			}
 		}
 	}
+	fields = append(fields, scanConfigCodeAndScripts(root, files)...)
 	refs = append(refs, conventions(t, paths)...)
 
 	// Entry files and what each reference names.

@@ -27,6 +27,7 @@ import (
 	"github.com/defilantech/socair/internal/modeldir"
 	"github.com/defilantech/socair/internal/openvino"
 	"github.com/defilantech/socair/internal/report"
+	"github.com/defilantech/socair/internal/savedmodel"
 	"github.com/defilantech/socair/internal/tensors"
 	"github.com/defilantech/socair/internal/tier2"
 )
@@ -178,6 +179,12 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 			}
 			structParts = append(structParts, checks.Part{File: f.Path, Result: res})
 			invFiles = append(invFiles, f)
+		case ext == ".pb" && savedmodel.Sniff(at(f)):
+			if preview {
+				structParts = append(structParts, checks.Part{File: f.Path, Result: headersOnly("", "", "a TensorFlow SavedModel is read whole")})
+			} else {
+				structParts = append(structParts, checks.Part{File: f.Path, Result: structure.ValidateSavedModel(at(f))})
+			}
 		case pickleExt[ext]:
 			pickleParts = append(pickleParts, checks.Part{File: f.Path, Result: inspectPickle(f)})
 		case f.Role == modeldir.RoleAdapter:
@@ -212,7 +219,23 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	// once, as its own part: the files share it, and grading it with each
 	// file repeated its note, and its reads, once per file.
 	for _, f := range invFiles {
-		invParts = append(invParts, checks.Part{File: f.Path, Result: inventory.Inspect(at(f), inventory.Options{ArtifactOnly: true})})
+		invParts = append(invParts, checks.Part{File: f.Path, Result: inventory.Inspect(at(f), inventory.Options{ArtifactOnly: true, ScanWeights: !preview})})
+	}
+	for _, e := range excluded {
+		if e.Escape {
+			invParts = append(invParts, checks.Part{
+				File: e.Path,
+				Result: checks.Result{
+					Status: checks.Fail,
+					Notes:  e.Reason,
+					Findings: []checks.Finding{{
+						Pattern: "symlink-escape",
+						Span:    e.Path,
+						Detail:  e.Reason,
+					}},
+				},
+			})
+		}
 	}
 	invRow := checks.Merge("File inventory and payloads", "Hidden files, embedded payloads, unexpected executables",
 		append([]checks.Part{{File: "directory listing", Result: inventory.InspectRepo(root, read)}}, invParts...))

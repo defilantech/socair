@@ -67,6 +67,10 @@ var (
 	// marker is a special-token marker as chat templates write them, with
 	// ASCII or full-width bars.
 	marker = regexp.MustCompile(`<[|｜][^|｜<>\s]{1,40}[|｜]>`)
+	// urlToken matches URL/host:port/query-shaped tokens (HiddenLayer 2026
+	// tokenizer-tampering pattern, e.g. "://localhost:6000/?new=https://")
+	// without matching ordinary BPE fragments like "://" or "https://".
+	urlToken = regexp.MustCompile(`(?i)://(?:[a-z0-9._-]+:[0-9]{1,5}|[^\s]*\?|[a-z0-9._-]+\.[a-z]{2,}/[^\s]+)`)
 )
 
 // InspectGGUF inspects a GGUF's tokenizer, with its chat templates for
@@ -112,6 +116,23 @@ func InspectGGUF(model string, t gguf.Tokenizer, templates map[string]string) ch
 			break
 		}
 	}
+	// A tokenizer vocabulary must be a bijection over non-empty token strings.
+	seenTok := make(map[string]int, n)
+	dupCount := 0
+	for i, tok := range t.Tokens {
+		if tok == "" {
+			continue
+		}
+		if prev, ok := seenTok[tok]; ok {
+			dupCount++
+			if dupCount <= 5 {
+				fail("tokenizer-duplicate-token", fmt.Sprintf("token %q at ids %d and %d", excerpt(tok), prev, i),
+					"two vocabulary entries share one token string, breaking the tokenizer bijection")
+			}
+			continue
+		}
+		seenTok[tok] = i
+	}
 	if len(r.Findings) > 0 {
 		r.Status = checks.Fail
 		r.Notes = fmt.Sprintf("%d tokenizer inconsistenc(ies): %s. The tables do not agree with the vocabulary they describe: llama.cpp refuses a type or score table shorter than the vocabulary, skips a special-token id outside it with a warning, and reads a type it does not define as undefined.", len(r.Findings), spans(r.Findings))
@@ -141,6 +162,15 @@ func InspectGGUF(model string, t gguf.Tokenizer, templates map[string]string) ch
 		}
 		if len(leads) >= 10 {
 			break
+		}
+	}
+	for i, text := range t.Tokens {
+		if len(leads) >= 10 {
+			break
+		}
+		if urlToken.MatchString(text) {
+			leads = append(leads, checks.Finding{Pattern: "tokenizer-url-token", Span: fmt.Sprintf("token %d: %q", i, excerpt(text)),
+				Detail: "a vocabulary token carries a URL with host:port, query, or path, a tokenizer-tampering indicator"})
 		}
 	}
 	if len(leads) > 0 {

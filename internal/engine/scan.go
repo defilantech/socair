@@ -30,12 +30,13 @@ import (
 	"github.com/defilantech/socair/internal/openvino"
 	"github.com/defilantech/socair/internal/report"
 	"github.com/defilantech/socair/internal/safetensors"
+	"github.com/defilantech/socair/internal/savedmodel"
 	"github.com/defilantech/socair/internal/tensors"
 	"github.com/defilantech/socair/internal/tier2"
 )
 
 // CheckSetVersion names the set of checks this engine runs.
-const CheckSetVersion = "tier1/0.16"
+const CheckSetVersion = "tier1/0.17"
 
 // Version is the socair version: "dev" in a source build, the release tag
 // in a release build (scripts/build-release.sh sets it with -ldflags -X).
@@ -196,6 +197,13 @@ func scanFile(path string, mode Mode, start time.Time, refs *references, in Inpu
 		}
 		o.Format = "OpenVINO IR"
 		id = o
+	} else if !isGGUF && savedmodel.Sniff(path) {
+		o, err := readOpaque(path)
+		if err != nil {
+			return nil, err
+		}
+		o.Format = "TensorFlow SavedModel"
+		id = o
 	} else if !isGGUF {
 		// Not a container this engine parses: pickle checkpoints and anything
 		// unrecognized. The scan still reports, so the pickle check runs on the
@@ -273,7 +281,7 @@ func scanFile(path string, mode Mode, start time.Time, refs *references, in Inpu
 	// checkpoint does not, and vice versa. The report lists only what ran.
 	results := []checks.Result{
 		structure.Validate(path),
-		inventory.Inspect(path, inventory.Options{RepoMirror: os.Getenv("SOCAIR_REPO_MIRROR")}),
+		inventory.Inspect(path, inventory.Options{RepoMirror: os.Getenv("SOCAIR_REPO_MIRROR"), ScanWeights: mode == ModeFull}),
 		// Provenance reads signature sidecars and checksum lists beside the
 		// artifact, so it looks next to the original, not the snapshot.
 		provenance.Inspect(provOpts),
@@ -345,7 +353,7 @@ func scanFile(path string, mode Mode, start time.Time, refs *references, in Inpu
 // parsedFormats are the formats the structure and inventory rows read; the
 // Pickle opcode scan does not run on them.
 var parsedFormats = map[string]bool{"GGUF": true, "safetensors": true, "ONNX": true, "OpenVINO IR": true,
-	"Keras (HDF5)": true, "HDF5": true, "Keras": true}
+	"Keras (HDF5)": true, "HDF5": true, "Keras": true, "TensorFlow SavedModel": true}
 
 // kerasFormat names a file keras.Sniff recognised: a .keras archive, an HDF5
 // file with Keras attributes, or other HDF5. A file that does not read is

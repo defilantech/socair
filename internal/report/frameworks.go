@@ -26,9 +26,19 @@ var patternSeverity = map[string]string{
 	"embedded-binary":         SeverityCritical,
 	"repo-binary":             SeverityCritical,
 	"denylist-match":          SeverityCritical,
-	// A config field that makes a loader run a Hub kernel without
-	// trust_remote_code (CVE-2026-4372).
+	"weight-embedded-payload": SeverityCritical,
+	// A config field or YAML/Hydra/NeMo/Lightning construct that executes code
+	// without trust_remote_code (CVE-2026-4372, CVE-2025-23304, CVE-2026-58659).
 	"config-kernel-injection": SeverityCritical,
+	"config-unsafe-yaml-tag":  SeverityCritical,
+	"config-code-target":      SeverityHigh,
+	// TensorFlow SavedModel graph ops that execute code or access host files.
+	"savedmodel-code-op":        SeverityCritical,
+	"savedmodel-file-op":        SeverityHigh,
+	"savedmodel-path-traversal": SeverityHigh,
+	"savedmodel-io-op":          SeverityMedium,
+	// A symlink escaping outside the model directory and Hugging Face cache blobs.
+	"symlink-escape": SeverityHigh,
 	// A file write outside the save directory when the tokenizer is saved.
 	"template-name-path":    SeverityHigh,
 	"template-dynamic-call": SeverityHigh,
@@ -94,6 +104,9 @@ var patternSeverity = map[string]string{
 	"tokenizer-bad-type":           SeverityMedium,
 	"tokenizer-config-mismatch":    SeverityMedium,
 	"tokenizer-duplicate-id":       SeverityMedium,
+	"tokenizer-duplicate-token":    SeverityHigh,
+	"tokenizer-merge-invalid":      SeverityHigh,
+	"tokenizer-url-token":          SeverityMedium,
 	"tokenizer-id-conflict":        SeverityMedium,
 	"tokenizer-table-mismatch":     SeverityMedium,
 	"tokenizer-template-mismatch":  SeverityMedium,
@@ -112,6 +125,10 @@ var patternSeverity = map[string]string{
 	"imported-code":                SeverityMedium,
 	"config-hub-kernel":            SeverityMedium,
 	"config-trust-remote-code":     SeverityMedium,
+	"repo-loader-script":           SeverityMedium,
+	"repo-requirements-url":        SeverityMedium,
+	"torchserve-mar-handler":       SeverityMedium,
+	"weight-printable-run":         SeverityMedium,
 	// An ONNX external data location that systems resolve differently.
 	"external-data-path": SeverityMedium,
 	// No longer emitted (tier1/0.9, #254): any .py file was a LEAD. Kept so
