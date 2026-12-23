@@ -224,7 +224,7 @@ Real-corpus gates, run before and after a detection change (see "False positives
 
 ### Airlock
 
-- `internal/airlock` (`docs/airlock.md`) is a content-addressed store: `incoming/<sha256>/` staging, `clean/<sha256>/` (artifact, `attestation.dsse.json`, and `attestation.json`), a trust policy in `trusted-keys/`, and an append-only `log.jsonl`. Store root resolves from `--store`, then `SOCAIR_STORE`, then `~/.socair/store`.
+- `internal/airlock` (`docs/airlock.md`) is a content-addressed store: `incoming/<sha256>/` staging, `clean/<sha256>/` (artifact, `attestation.dsse.json`, and `attestation.json`), a trust policy in `trusted-keys/` (and optional Sigstore identity policy in `sigstore/`, `docs/sigstore-signing.md`), and an append-only `log.jsonl`. Store root resolves from `--store`, then `SOCAIR_STORE`, then `~/.socair/store`.
 - The log is evidence, not state, with one exception: its `feed` entries witness the feed record and are read back.
 - Only `promote` moves bytes into clean, and only with an envelope signed by a trusted key whose subject is that exact hash; the bytes are hashed while copied. A bare report is never a ticket.
 - "In clean" does not mean clean, because conditional promotions also cross, so listings must carry attestation state.

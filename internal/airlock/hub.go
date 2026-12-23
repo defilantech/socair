@@ -772,8 +772,8 @@ func (h *Hub) health(w http.ResponseWriter) {
 		writeHubJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "the clean store cannot be read"})
 		return
 	}
-	if _, _, err := h.store.TrustedIssuers(); err != nil {
-		writeHubJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "the store trusts no signing key, so it admits nothing"})
+	if !h.store.HasAnyTrust() {
+		writeHubJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "the store trusts no signing key or identity, so it admits nothing"})
 		return
 	}
 	writeHubJSON(w, http.StatusOK, map[string]string{"status": "ok"})

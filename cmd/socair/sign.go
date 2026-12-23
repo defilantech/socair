@@ -50,14 +50,18 @@ func keyCmd(args []string) error {
 	return nil
 }
 
-// signCmd signs a report document into a DSSE attestation.
+// signCmd signs a report document into a DSSE attestation (default: offline
+// Ed25519 key via --key; optional: Sigstore keyless via --sigstore <private|public>).
 func signCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptance", "acceptors", "attestation", "bom", "cyclonedx", "key", "out", "report", "review", "reviewers", "store", "trusted"); err != nil {
+	if err := fs.allow("acceptance", "acceptors", "attestation", "bom", "cyclonedx", "fulcio-url", "issuer", "key", "oidc-token", "out", "rekor-url", "report", "review", "reviewers", "sigstore", "sigstore-bin", "skip-tlog", "store", "trusted", "trusted-root", "tsa-url"); err != nil {
 		return err
 	}
 	if fs.val("bom") != "" {
 		return signBOMCmd(fs)
+	}
+	if fs.val("sigstore") != "" {
+		return signSigstoreCmd(fs)
 	}
 	if fs.val("acceptance") != "" || fs.val("review") != "" {
 		return reissueCmd(fs)
@@ -65,6 +69,7 @@ func signCmd(args []string) error {
 	keyPath, in := fs.val("key"), fs.val("report")
 	if keyPath == "" || in == "" {
 		return errors.New("usage: socair sign --key <key> --report <report.json> [--out <attestation.dsse.json>]\n" +
+			"       socair sign --sigstore <private|public> --report <report.json> [--out <attestation.sigstore.json>]\n" +
 			"       socair sign --key <key> --attestation <r.dsse.json> --acceptance <a.dsse.json> (--trusted <dir> --acceptors <dir> | --store <path>) [--out <path>]")
 	}
 	k, err := attest.LoadPrivateKey(keyPath)
@@ -96,12 +101,13 @@ func signCmd(args []string) error {
 	return nil
 }
 
-// verifyCmd verifies an attestation against trusted keys, and optionally that
-// a file on disk is the artifact it attests. With --bom it verifies a signed
+// verifyCmd verifies an attestation against trusted keys (or Sigstore
+// certificate identities for a Sigstore bundle), and optionally that a file
+// on disk is the artifact it attests. With --bom it verifies a signed
 // CycloneDX BOM instead (verifyBOMCmd).
 func verifyCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptors", "artifact", "bom", "cyclonedx", "reviewers", "store", "trusted"); err != nil {
+	if err := fs.allow("acceptors", "allow-no-tlog", "artifact", "bom", "cyclonedx", "reviewers", "sigstore-bin", "sigstore-identities", "sigstore-issuer", "sigstore-root", "sigstore-subject", "store", "trusted"); err != nil {
 		return err
 	}
 	if fs.val("bom") != "" {
@@ -110,27 +116,48 @@ func verifyCmd(args []string) error {
 	if len(fs.pos) == 1 && isOCIRef(fs.pos[0]) {
 		return ociVerifyCmd(fs)
 	}
-	if len(fs.pos) != 1 || (fs.val("trusted") == "" && fs.val("store") == "") {
-		return errors.New("usage: socair verify <attestation.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]\n       " + ociVerifyUsage[len("usage: "):])
+	hasSigstoreFlags := fs.val("sigstore-root") != "" || fs.val("sigstore-identities") != "" || fs.val("sigstore-issuer") != "" || fs.val("sigstore-subject") != ""
+	if len(fs.pos) != 1 || (fs.val("trusted") == "" && fs.val("store") == "" && !hasSigstoreFlags && strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_TRUSTED_ROOT")) == "") {
+		return errors.New("usage: socair verify <attestation.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]\n" +
+			"       socair verify <attestation.sigstore.json> (--store <path> | --sigstore-root <trusted_root.json> (--sigstore-identities <file> | --sigstore-issuer <url> --sigstore-subject <san>)) [--artifact <path>]\n" +
+			"       " + ociVerifyUsage[len("usage: "):])
 	}
 	env, err := os.ReadFile(fs.pos[0])
 	if err != nil {
 		return err
 	}
-	ring, names, err := issuerKeys(fs)
-	if err != nil {
-		return err
-	}
-	v, err := attest.Verify(env, ring)
-	if err != nil {
-		if cyclonedx.IsSignedBOM(env) {
-			return fmt.Errorf("%w (this is a signed CycloneDX BOM, not an attestation; check it with socair verify --bom)", err)
+	var v *attest.Verified
+	var issuer string
+	var confirmed bool
+	if attest.IsSigstoreBundle(env) {
+		opts, err := sigstoreVerifyOpts(fs)
+		if err != nil {
+			return err
 		}
-		return err
-	}
-	issuer, confirmed, err := v.Issuer(names)
-	if err != nil {
-		return err
+		v, err = attest.VerifySigstore(env, opts)
+		if err != nil {
+			return err
+		}
+		issuer, confirmed, err = v.Issuer(nil)
+		if err != nil {
+			return err
+		}
+	} else {
+		ring, names, err := issuerKeys(fs)
+		if err != nil {
+			return err
+		}
+		v, err = attest.Verify(env, ring)
+		if err != nil {
+			if cyclonedx.IsSignedBOM(env) {
+				return fmt.Errorf("%w (this is a signed CycloneDX BOM, not an attestation; check it with socair verify --bom)", err)
+			}
+			return err
+		}
+		issuer, confirmed, err = v.Issuer(names)
+		if err != nil {
+			return err
+		}
 	}
 	if a := fs.val("artifact"); a != "" {
 		if err := bindArtifact(a, v.SHA256, v.Document.Artifact.Files, attest.ErrVerify, "the attestation"); err != nil {
@@ -139,11 +166,17 @@ func verifyCmd(args []string) error {
 	}
 	d := v.Document
 	how := "confirmed: your trust list names this key"
-	if !confirmed {
+	if v.Sigstore {
+		how = "confirmed: Sigstore certificate identity matches your trust policy"
+	} else if !confirmed {
 		how = "claimed: your trust list does not name this key"
 	}
-	fmt.Printf("verified: issued by %s (%s)\n  signed by key %s\n  artifact %s (%s)\n  promotion %s, %d check(s), document %s\n",
-		issuer, how, v.KeyID, v.SHA256, d.Artifact.FileName, d.PromotionAuthorization.State, len(d.Checks), d.Verification.DocumentHash)
+	signerLine := "signed by key " + v.KeyID
+	if v.Sigstore {
+		signerLine = "signed via Sigstore by " + v.SignerIdentity
+	}
+	fmt.Printf("verified: issued by %s (%s)\n  %s\n  artifact %s (%s)\n  promotion %s, %d check(s), document %s\n",
+		issuer, how, signerLine, v.SHA256, d.Artifact.FileName, d.PromotionAuthorization.State, len(d.Checks), d.Verification.DocumentHash)
 	if pa := d.PromotionAuthorization; pa.State == report.StateAuthorizedWithConditions {
 		if len(pa.AcceptedSurfaces) > 0 || pa.Signed() {
 			switch {
@@ -183,6 +216,127 @@ func verifyCmd(args []string) error {
 		fmt.Println("  the artifact itself was not checked; pass --artifact <path> to bind it")
 	}
 	return nil
+}
+
+// signSigstoreCmd signs a report document into a Sigstore v0.3 bundle in
+// optional private or public keyless mode (docs/sigstore-signing.md).
+func signSigstoreCmd(fs *flagSet) error {
+	if fs.val("key") != "" {
+		return errors.New("pass either --key (offline Ed25519) or --sigstore <private|public>, not both")
+	}
+	mode := fs.val("sigstore")
+	in := fs.val("report")
+	if (mode != attest.SigstoreModePublic && mode != attest.SigstoreModePrivate) || in == "" {
+		return errors.New("usage: socair sign --sigstore <private|public> --report <report.json> [--out <attestation.sigstore.json>] [--fulcio-url <url>] [--rekor-url <url>] [--tsa-url <url>] [--oidc-token <jwt>] [--trusted-root <path>] [--skip-tlog] [--sigstore-bin <path>] [--issuer <name>]")
+	}
+	b, err := os.ReadFile(in)
+	if err != nil {
+		return err
+	}
+	var d report.Document
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return fmt.Errorf("%s is not a report document: %w", in, err)
+	}
+	fulcioURL := fs.val("fulcio-url")
+	if fulcioURL == "" {
+		fulcioURL = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_FULCIO_URL"))
+	}
+	rekorURL := fs.val("rekor-url")
+	if rekorURL == "" {
+		rekorURL = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_REKOR_URL"))
+	}
+	tsaURL := fs.val("tsa-url")
+	if tsaURL == "" {
+		tsaURL = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_TSA_URL"))
+	}
+	trustedRoot := fs.val("trusted-root")
+	if trustedRoot == "" {
+		trustedRoot = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_TRUSTED_ROOT"))
+	}
+	opts := attest.SigstoreSignOptions{
+		Mode:        mode,
+		HelperBin:   fs.val("sigstore-bin"),
+		OIDCToken:   fs.val("oidc-token"),
+		FulcioURL:   fulcioURL,
+		RekorURL:    rekorURL,
+		TSAURL:      tsaURL,
+		TrustedRoot: trustedRoot,
+		SkipTlog:    fs.val("skip-tlog") == "true",
+		Issuer:      fs.val("issuer"),
+	}
+	bundle, signer, err := attest.SignSigstore(d, opts)
+	if err != nil {
+		return err
+	}
+	out := fs.val("out")
+	if out == "" {
+		out = strings.TrimSuffix(in, ".json") + ".sigstore.json"
+	}
+	if err := os.WriteFile(out, bundle, 0o644); err != nil {
+		return err
+	}
+	if signer == "" {
+		signer = "sigstore (" + mode + ")"
+	}
+	fmt.Printf("signed %s for artifact %s via Sigstore (%s) as %s\n  %s\n", in, d.Artifact.SHA256, mode, signer, out)
+	return nil
+}
+
+// sigstoreVerifyOpts builds SigstoreVerifyOptions from --store, explicit CLI
+// flags, or SOCAIR_SIGSTORE_* environment variables.
+func sigstoreVerifyOpts(fs *flagSet) (attest.SigstoreVerifyOptions, error) {
+	var opts attest.SigstoreVerifyOptions
+	if fs.val("store") != "" {
+		s, err := airlock.Open(fs.val("store"))
+		if err != nil {
+			return opts, err
+		}
+		storeOpts, ok, err := s.SigstoreTrust()
+		if err != nil {
+			return opts, err
+		}
+		if !ok {
+			return opts, fmt.Errorf("store %s trusts no Sigstore identities; add one with `socair airlock trust add --identity --issuer <url> --subject <san> --trusted-root <trusted_root.json>`", s.Root)
+		}
+		opts = storeOpts
+	}
+	if v := fs.val("sigstore-root"); v != "" {
+		opts.TrustedRoot = v
+	} else if opts.TrustedRoot == "" {
+		opts.TrustedRoot = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_TRUSTED_ROOT"))
+	}
+	if v := fs.val("sigstore-identities"); v != "" {
+		ids, err := attest.LoadSigstoreIdentities(v)
+		if err != nil {
+			return opts, err
+		}
+		opts.Identities = append(opts.Identities, ids...)
+	}
+	if iss, sub := fs.val("sigstore-issuer"), fs.val("sigstore-subject"); iss != "" || sub != "" {
+		id, err := attest.NewSigstoreIdentity(iss, sub)
+		if err != nil {
+			return opts, err
+		}
+		opts.Identities = append(opts.Identities, id)
+	}
+	if len(opts.Identities) == 0 {
+		if envIDs := strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_IDENTITIES")); envIDs != "" {
+			ids, err := attest.LoadSigstoreIdentities(envIDs)
+			if err != nil {
+				return opts, err
+			}
+			opts.Identities = ids
+		}
+	}
+	if v := fs.val("sigstore-bin"); v != "" {
+		opts.HelperBin = v
+	}
+	if fs.val("allow-no-tlog") == "true" {
+		opts.AllowNoTlog = true
+	}
+	return opts, nil
 }
 
 func sha256File(path string) (string, error) {

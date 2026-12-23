@@ -72,6 +72,7 @@ socair airlock ingest --cache --repo <org/name> [--file <name>] [--revision main
 socair airlock ingest --ollama <name:tag> [--ollama-dir <path>] [--scan]
 socair airlock trust add <key.pub> [--name <issuer>]
 socair airlock trust add --acceptor <key.pub>
+socair airlock trust add --identity --issuer <url> --subject <san> [--trusted-root <trusted_root.json>] [--allow-no-tlog]
 socair airlock promote <artifact or directory> --attestation <attestation.dsse.json>
 socair airlock convert <checkpoint> --attestation <attestation.dsse.json> --key <operator.key>
 socair airlock recheck [--rescan]

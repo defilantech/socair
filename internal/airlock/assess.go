@@ -38,17 +38,38 @@ type Assessment struct {
 // shows as approved is exactly what the gate admits. A withheld or escalated
 // attestation assesses; Admits says it does not cross.
 func (s *Store) Assess(envelope []byte, at time.Time) (*Assessment, error) {
-	ring, names, err := s.TrustedIssuers()
-	if err != nil {
-		return nil, err
-	}
-	v, err := attest.Verify(envelope, ring)
-	if err != nil {
-		return nil, err
-	}
-	issuer, confirmed, err := v.Issuer(names)
-	if err != nil {
-		return nil, err
+	var v *attest.Verified
+	var issuer string
+	var confirmed bool
+	if attest.IsSigstoreBundle(envelope) {
+		opts, ok, err := s.SigstoreTrust()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("attestation is a Sigstore bundle, but %s trusts no Sigstore identities; add one with `socair airlock trust add --identity --issuer <url> --subject <san> --trusted-root <trusted_root.json>`", s.Root)
+		}
+		v, err = attest.VerifySigstore(envelope, opts)
+		if err != nil {
+			return nil, err
+		}
+		issuer, confirmed, err = v.Issuer(nil)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		ring, names, err := s.TrustedIssuers()
+		if err != nil {
+			return nil, err
+		}
+		v, err = attest.Verify(envelope, ring)
+		if err != nil {
+			return nil, err
+		}
+		issuer, confirmed, err = v.Issuer(names)
+		if err != nil {
+			return nil, err
+		}
 	}
 	pa := v.Document.PromotionAuthorization
 	a := &Assessment{Verified: v, SHA256: normalizeSHA(v.SHA256), State: pa.State, Issuer: issuer, IssuerConfirmed: confirmed}

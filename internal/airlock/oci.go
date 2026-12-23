@@ -365,8 +365,8 @@ func (o *OCI) health(w http.ResponseWriter, r *http.Request) {
 		writeOCIJSON(w, r, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "the clean store cannot be read"})
 		return
 	}
-	if _, _, err := o.store.TrustedIssuers(); err != nil {
-		writeOCIJSON(w, r, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "the store trusts no signing key, so it admits nothing"})
+	if !o.store.HasAnyTrust() {
+		writeOCIJSON(w, r, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "the store trusts no signing key or identity, so it admits nothing"})
 		return
 	}
 	writeOCIJSON(w, r, http.StatusOK, map[string]string{"status": "ok"})
