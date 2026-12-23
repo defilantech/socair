@@ -524,7 +524,11 @@ func TestOpenBeneathStaysInTheEntry(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("../../../../../../../../"+strings.TrimPrefix(outside, "/"), filepath.Join(dir, "relative")); err != nil {
+	relOutside, err := filepath.Rel(dir, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relOutside, filepath.Join(dir, "relative")); err != nil {
 		t.Fatal(err)
 	}
 	root, err := os.OpenRoot(dir)

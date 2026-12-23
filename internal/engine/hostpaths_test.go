@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,13 @@ func sentinelHost(t *testing.T) (root, bin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"socair-probe", "socair-sigstore"} {
+	probeBin := "socair-probe"
+	sigstoreBin := "socair-sigstore"
+	if runtime.GOOS == "windows" {
+		probeBin += ".exe"
+		sigstoreBin += ".exe"
+	}
+	for _, name := range []string{probeBin, sigstoreBin} {
 		if err := os.Symlink(exe, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -132,25 +139,35 @@ func TestHelperOutputCarriesNoHostPath(t *testing.T) {
 	}
 	engine := tier2test.Engine(t, "engine", tier2test.Echo)
 
+	probeBin := "socair-probe"
+	sigstoreBin := "socair-sigstore"
+	if runtime.GOOS == "windows" {
+		probeBin += ".exe"
+		sigstoreBin += ".exe"
+	}
+	notExecWant := "could not be started: permission denied"
+	if runtime.GOOS == "windows" {
+		notExecWant = "could not be started:"
+	}
 	tier2Cases := []struct {
 		name, helper, mode, path string
 		timeout                  string
 		want                     []string
 		row                      bool
 	}{
-		{"helper fails, echoing its paths", "socair-probe", tier2test.EchoFail, fixture, "",
-			[]string{"the Tier 2 probe helper failed: exit status 1: probe failed:", "helper socair-probe", "artifact fixture.safetensors",
+		{"helper fails, echoing its paths", probeBin, tier2test.EchoFail, fixture, "",
+			[]string{"the Tier 2 probe helper failed: exit status 1: probe failed:", "helper " + probeBin, "artifact fixture.safetensors",
 				"probe pack probe-pack.json", "HOME $HOME", "TMPDIR $TMPDIR"}, false},
-		{"answer refused on a path", "socair-probe", tier2test.EchoRefused, fixture, "",
+		{"answer refused on a path", probeBin, tier2test.EchoRefused, fixture, "",
 			[]string{`answer was refused: json: unknown field "fixture.safetensors"`}, false},
-		{"measurement repeats its paths", "socair-probe", tier2test.EchoMeasured, fixture, "",
-			[]string{"helper socair-probe, artifact fixture.safetensors, probe pack probe-pack.json, HOME $HOME, TMPDIR $TMPDIR", "fixture.safetensors 1"}, true},
-		{"measurement on a model directory", "socair-probe", tier2test.EchoMeasured, modelDir, "",
+		{"measurement repeats its paths", probeBin, tier2test.EchoMeasured, fixture, "",
+			[]string{"helper " + probeBin + ", artifact fixture.safetensors, probe pack probe-pack.json, HOME $HOME, TMPDIR $TMPDIR", "fixture.safetensors 1"}, true},
+		{"measurement on a model directory", probeBin, tier2test.EchoMeasured, modelDir, "",
 			[]string{"artifact model-dir,", "model-dir 1"}, true},
-		{"helper times out", "socair-probe", tier2test.Hang, fixture, "1s",
+		{"helper times out", probeBin, tier2test.Hang, fixture, "1s",
 			[]string{"the Tier 2 probe helper did not answer within 1s"}, false},
 		{"helper is not executable", "not-executable", tier2test.EchoFail, fixture, "",
-			[]string{"the Tier 2 probe helper not-executable could not be started: permission denied"}, false},
+			[]string{"the Tier 2 probe helper not-executable " + notExecWant}, false},
 		{"helper's interpreter is missing", "no-interpreter", tier2test.EchoFail, fixture, "",
 			[]string{"the Tier 2 probe helper no-interpreter could not be started:"}, false},
 	}
@@ -197,7 +214,11 @@ func TestHelperOutputCarriesNoHostPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	carriesNoHostPath(t, "unreadable shard", d)
-	if r := row(d, "Format and structure"); !strings.Contains(r.Notes, "config.json/model.safetensors (unreadable: not a directory)") {
+	wantShard := "config.json/model.safetensors (unreadable: not a directory)"
+	if runtime.GOOS == "windows" {
+		wantShard = "config.json/model.safetensors (unreadable: "
+	}
+	if r := row(d, "Format and structure"); !strings.Contains(r.Notes, wantShard) {
 		t.Errorf("unreadable shard: %q does not name the shard and the cause", r.Notes)
 	}
 
@@ -230,16 +251,16 @@ func TestHelperOutputCarriesNoHostPath(t *testing.T) {
 		name, verifier, mode string
 		want                 []string
 	}{
-		{"verifier fails, echoing its paths", "socair-sigstore", "echo-fail",
-			[]string{"the keyless verifier failed: exit status 2: socair-sigstore: bad request: verifier socair-sigstore, trusted root trusted_root.json, environment []"}},
-		{"verdict detail repeats its paths", "socair-sigstore", "echo-unverified",
-			[]string{"verifier socair-sigstore, trusted root trusted_root.json, environment []"}},
-		{"verdict state is a path", "socair-sigstore", "echo-state",
+		{"verifier fails, echoing its paths", sigstoreBin, "echo-fail",
+			[]string{"the keyless verifier failed: exit status 2: socair-sigstore: bad request: verifier " + sigstoreBin + ", trusted root trusted_root.json, environment []"}},
+		{"verdict detail repeats its paths", sigstoreBin, "echo-unverified",
+			[]string{"verifier " + sigstoreBin + ", trusted root trusted_root.json, environment []"}},
+		{"verdict state is a path", sigstoreBin, "echo-state",
 			[]string{`the keyless verifier answered "trusted_root.json"`}},
-		{"verifier times out", "socair-sigstore", "hang",
+		{"verifier times out", sigstoreBin, "hang",
 			[]string{"the keyless verifier did not answer within 1s"}},
 		{"verifier is not executable", "not-executable", "echo-fail",
-			[]string{"the keyless verifier not-executable could not be started: permission denied"}},
+			[]string{"the keyless verifier not-executable " + notExecWant}},
 		{"verifier's interpreter is missing", "no-interpreter", "echo-fail",
 			[]string{"the keyless verifier no-interpreter could not be started:"}},
 	} {
@@ -286,6 +307,7 @@ func TestNameSnapshotNamesTheArtifact(t *testing.T) {
 	if err := os.WriteFile(snap, []byte("GGUF"), 0o400); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(snap, 0o600) })
 	doc := func() *report.Document {
 		d := &report.Document{}
 		d.Artifact.FileName = "model.gguf"
@@ -305,7 +327,7 @@ func TestNameSnapshotNamesTheArtifact(t *testing.T) {
 		t.Fatalf("the snapshot's path survives: %s", js)
 	}
 	if d.Checks[0].Notes != "gguf: reading key 3: read model.gguf: input/output error" ||
-		d.Checks[0].Evidence != "in socair-scan-1 and socair-scan-1/other" ||
+		d.Checks[0].Evidence != "in socair-scan-1 and "+filepath.Join("socair-scan-1", "other") ||
 		d.OutOfScope.UnparsedFormats[0] != "model.gguf: unreadable" ||
 		d.Artifact.PublisherSigningState != "invalid (OMS): open model.gguf: input/output error" {
 		t.Errorf("named %s", js)

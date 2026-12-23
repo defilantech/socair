@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,9 @@ func fakeVerifierMode() string {
 // link, it changes the mode.
 func fakeVerifier(t *testing.T, dir, name, mode string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		name += ".exe"
+	}
 	link := filepath.Join(dir, name)
 	if _, err := os.Lstat(link); err != nil {
 		exe, err := os.Executable()

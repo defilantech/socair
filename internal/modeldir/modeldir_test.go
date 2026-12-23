@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -113,6 +114,9 @@ func TestSymlinkedFilesAreFollowedAndDirectoriesAreNot(t *testing.T) {
 func TestEmptyAndUnnameableDirectoriesAreRefused(t *testing.T) {
 	if _, _, _, _, err := Snapshot(t.TempDir(), t.TempDir()); err == nil {
 		t.Error("an empty directory is not a model")
+	}
+	if runtime.GOOS == "windows" {
+		return // NTFS rejects control characters including newline in filenames
 	}
 	dir := t.TempDir()
 	write(t, dir, "a\nb", "x")

@@ -3,6 +3,7 @@ package inventory
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -74,6 +75,9 @@ func TestUnreadMirrorIsNotTested(t *testing.T) {
 // still stands on its evidence. Falsification: skip unreadable entries
 // silently and the first case PASSes.
 func TestUnreadEntryIsNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Chmod(0) does not revoke owner read permission on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file regardless of mode")
 	}

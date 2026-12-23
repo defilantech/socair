@@ -65,7 +65,6 @@ func restrictPrivateKey(path string) error {
 	if err != nil {
 		return fmt.Errorf("build private key ACL for %s: %w", path, err)
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(dacl)))
 
 	const flags = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, flags, nil, nil, dacl, nil); err != nil {

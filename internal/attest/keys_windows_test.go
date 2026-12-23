@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -56,7 +55,6 @@ func TestWindowsKeyACL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ACLFromEntries: %v", err)
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(newDACL)))
 
 	if err := windows.SetNamedSecurityInfo(
 		keyPath,

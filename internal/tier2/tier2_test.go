@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -174,17 +175,22 @@ func TestRunNamesNoHostPath(t *testing.T) {
 	if err := os.WriteFile(snap, []byte("GGUF"), 0o400); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(snap, 0o600) })
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := filepath.Join(root, "bin", "socair-probe")
+	helperName := "socair-probe"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	helper := filepath.Join(root, "bin", helperName)
 	if err := os.Symlink(exe, helper); err != nil {
 		t.Fatal(err)
 	}
 	a := tier2.Artifact{Path: snap, SHA256: strings.Repeat("a", 64), FileName: "model.gguf", Format: "GGUF"}
 	e := tier2test.Engine(t, "fake", tier2test.Echo)
-	echoed := "helper socair-probe, artifact model.gguf, probe pack pack.json, HOME $HOME, TMPDIR $TMPDIR"
+	echoed := "helper " + helperName + ", artifact model.gguf, probe pack pack.json, HOME $HOME, TMPDIR $TMPDIR"
 	for mode, want := range map[string]string{
 		tier2test.EchoFail:     "the Tier 2 probe helper failed: exit status 1: probe failed: " + echoed,
 		tier2test.EchoRefused:  `the Tier 2 probe helper's answer was refused: json: unknown field "model.gguf"`,

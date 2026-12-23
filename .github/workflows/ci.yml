@@ -62,6 +62,10 @@ jobs:
     env:
       GOFLAGS: -mod=vendor
     steps:
+      # Disable core.autocrlf so checked-out golden files, pinned lists, and
+      # embedded check data keep LF endings byte-identical to Linux/macOS.
+      - name: enforce LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
