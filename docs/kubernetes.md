@@ -250,6 +250,11 @@ spec:
   `kubernetes.io/metadata.name`.
 - `hub.authorizedOnly=true` serves authorized models only, never one promoted
   with conditions, as LLMKube's `allowConditions: false` does.
+- `oci.enabled=true` runs a parallel read-only sidecar container (`oci`, port
+  `8082`, Service `<release>-socair-oci`) serving `socair airlock serve-oci`
+  (OCI Distribution v1.1 + Referrers API, [oci-endpoint.md](oci-endpoint.md)),
+  with the store mounted read-only and NetworkPolicy ingress restricted to
+  `oci.ingressFrom` (default `socair.ai/oci-client=true`).
 
 The endpoint cannot stop an inference pod from reaching huggingface.co
 itself: deny that pod's egress to the internet, so the endpoint is its only

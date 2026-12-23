@@ -36,9 +36,12 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
    plain pod unless its model's attestation authorizes promotion. It needs
    attestations attached to OCI model artifacts first
    ([#74](https://github.com/defilantech/socair/issues/74)).
-5. **The clean store as a read-only download endpoint**
-   ([#201](https://github.com/defilantech/socair/issues/201)), Hugging Face
-   API-compatible and OCI, so serving stacks can fetch only promoted bytes.
+5. **The clean store as a read-only download endpoint** (shipped:
+   `socair airlock serve-hub` in [hub-endpoint.md](docs/hub-endpoint.md) and
+   `socair airlock serve-oci` in [oci-endpoint.md](docs/oci-endpoint.md),
+   [#201](https://github.com/defilantech/socair/issues/201)), Hugging Face
+   API-compatible and OCI Distribution v1.1 + Referrers, so serving stacks can
+   fetch only promoted bytes.
 6. **An intake policy that can only withhold**
    ([#202](https://github.com/defilantech/socair/issues/202)): allowed
    formats, publisher allow and block lists, and required signatures.

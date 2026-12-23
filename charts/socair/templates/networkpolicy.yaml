@@ -14,7 +14,7 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if or .Values.service.enabled .Values.hub.enabled }}
+  {{- if or .Values.service.enabled .Values.hub.enabled .Values.oci.enabled }}
   ingress:
     {{- if .Values.service.enabled }}
     - from:
@@ -34,6 +34,14 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.hub.port }}
+    {{- end }}
+    {{- if .Values.oci.enabled }}
+    # The read-only OCI distribution endpoint, from oci.ingressFrom only.
+    - from:
+        {{- toYaml .Values.oci.ingressFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.oci.port }}
     {{- end }}
   {{- end }}
   {{- if .Values.pull.enabled }}

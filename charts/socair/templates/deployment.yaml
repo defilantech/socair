@@ -194,6 +194,61 @@ spec:
               readOnly: true
             {{- end }}
         {{- end }}
+        {{- if .Values.oci.enabled }}
+        # The read-only OCI distribution endpoint (docs/oci-endpoint.md). The
+        # store is mounted read-only here, so nothing this container runs can
+        # change it.
+        - name: oci
+          image: {{ include "socair.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - airlock
+            - serve-oci
+            - --store
+            - /store
+            - --addr
+            - "0.0.0.0:{{ .Values.oci.port }}"
+            # It has no authentication: the NetworkPolicy's oci.ingressFrom
+            # decides who reaches it.
+            - --allow-public
+            {{- if .Values.oci.authorizedOnly }}
+            - --authorized-only
+            {{- end }}
+          ports:
+            - name: oci
+              containerPort: {{ .Values.oci.port }}
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command: [/usr/local/bin/socair, health, --addr, "127.0.0.1:{{ .Values.oci.port }}"]
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: [/usr/local/bin/socair, health, --addr, "127.0.0.1:{{ .Values.oci.port }}"]
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            {{- toYaml .Values.oci.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: store
+              mountPath: /store
+              readOnly: true
+            {{- if .Values.trust.trustedKeysConfigMap }}
+            - name: trusted-keys
+              mountPath: /store/trusted-keys
+              readOnly: true
+            {{- end }}
+            {{- if .Values.trust.acceptorKeysConfigMap }}
+            - name: acceptor-keys
+              mountPath: /store/acceptor-keys
+              readOnly: true
+            {{- end }}
+        {{- end }}
       volumes:
         - name: store
           {{- if .Values.persistence.enabled }}

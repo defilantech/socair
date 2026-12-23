@@ -111,8 +111,9 @@ response carries Xet headers or `xetHash`, so clients download over plain
 HTTP from this endpoint.
 
 Not served: listing or searching models, commits, refs, discussions,
-`paths-info`, datasets and spaces, uploads, and the OCI distribution API (a
-separate piece of work, with OCI referrers).
+`paths-info`, datasets and spaces, and uploads. For OCI distribution with
+Referrers API support, run `socair airlock serve-oci`
+([oci-endpoint.md](oci-endpoint.md)).
 
 ## Integrity
 

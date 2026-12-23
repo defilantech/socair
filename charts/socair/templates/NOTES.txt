@@ -31,6 +31,18 @@ The NetworkPolicy admits only hub.ingressFrom; with the default, label the
 inference namespace and its pods socair.ai/hub-client=true.
 docs/hub-endpoint.md: https://github.com/defilantech/socair/blob/main/docs/hub-endpoint.md
 {{- end }}
+{{- if .Values.oci.enabled }}
+
+The read-only OCI distribution endpoint serves the clean store's admitted models
+{{- if .Values.oci.authorizedOnly }} (authorized ones only, never conditional){{ end }}.
+Pull admitted models and their attestation referrers from:
+
+  {{ include "socair.ociName" . }}.{{ .Release.Namespace }}.svc:{{ .Values.oci.port }}
+
+The NetworkPolicy admits only oci.ingressFrom; with the default, label the
+inference namespace and its pods socair.ai/oci-client=true.
+docs/oci-endpoint.md: https://github.com/defilantech/socair/blob/main/docs/oci-endpoint.md
+{{- end }}
 
 The store is at /store in the pod
 {{- if .Values.persistence.enabled }} (claim {{ include "socair.storeClaim" . }}

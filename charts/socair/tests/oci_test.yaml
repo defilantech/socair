@@ -1,0 +1,159 @@
+suite: oci
+templates:
+  - deployment.yaml
+  - oci-service.yaml
+  - networkpolicy.yaml
+  - service.yaml
+release:
+  name: intake
+chart:
+  appVersion: 9.9.9
+tests:
+  - it: runs no OCI endpoint by default
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+        template: deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: oci-service.yaml
+      - notExists:
+          path: spec.ingress
+        template: networkpolicy.yaml
+
+  - it: runs the OCI endpoint read-only beside the API
+    template: deployment.yaml
+    set:
+      oci.enabled: true
+      trust.trustedKeysConfigMap: socair-trusted-keys
+      trust.acceptorKeysConfigMap: socair-acceptor-keys
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: oci
+      - equal:
+          path: spec.template.spec.containers[1].args
+          value: [airlock, serve-oci, --store, /store, --addr, "0.0.0.0:8082", --allow-public]
+      - equal:
+          path: spec.template.spec.containers[1].volumeMounts
+          value:
+            - name: store
+              mountPath: /store
+              readOnly: true
+            - name: trusted-keys
+              mountPath: /store/trusted-keys
+              readOnly: true
+            - name: acceptor-keys
+              mountPath: /store/acceptor-keys
+              readOnly: true
+      - equal:
+          path: spec.template.spec.containers[1].ports
+          value:
+            - name: oci
+              containerPort: 8082
+              protocol: TCP
+      - equal:
+          path: spec.template.spec.containers[1].readinessProbe.exec.command
+          value: [/usr/local/bin/socair, health, --addr, "127.0.0.1:8082"]
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+
+  - it: leaves the API on loopback with no Service
+    set:
+      oci.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [serve, --addr, 127.0.0.1:8080, --web, /usr/share/socair/web, --store, /store]
+        template: deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: service.yaml
+      - lengthEqual:
+          path: spec.ingress
+          count: 1
+        template: networkpolicy.yaml
+
+  - it: serves only authorized models when asked
+    template: deployment.yaml
+    set:
+      oci.enabled: true
+      oci.authorizedOnly: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].args
+          content: --authorized-only
+
+  - it: puts the OCI port behind its own ClusterIP Service
+    template: oci-service.yaml
+    set:
+      oci.enabled: true
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: intake-socair-oci
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports
+          value:
+            - name: oci
+              port: 8082
+              targetPort: oci
+              protocol: TCP
+
+  - it: admits only labelled pods in labelled namespaces to the OCI port
+    template: networkpolicy.yaml
+    set:
+      oci.enabled: true
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      socair.ai/oci-client: "true"
+                  podSelector:
+                    matchLabels:
+                      socair.ai/oci-client: "true"
+              ports:
+                - protocol: TCP
+                  port: 8082
+      - notExists:
+          path: spec.egress
+
+  - it: refuses the OCI endpoint without the NetworkPolicy
+    template: oci-service.yaml
+    set:
+      oci.enabled: true
+      networkPolicy.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: keep networkPolicy.enabled=true
+
+  - it: refuses an empty oci.ingressFrom
+    template: oci-service.yaml
+    set:
+      oci.enabled: true
+      oci.ingressFrom: []
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the API port or a port shared with hub
+    template: oci-service.yaml
+    set:
+      hub.enabled: true
+      oci.enabled: true
+      oci.port: 8081
+    asserts:
+      - failedTemplate:
+          errorPattern: distinct ports
