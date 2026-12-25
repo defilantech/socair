@@ -295,6 +295,7 @@ func Inspect(path string, opts Options) checks.Result {
 		}
 	}
 	var weightLeads []checks.Finding
+	metaLeads := ssrfFindingsInValues(values)
 	if opts.ScanWeights && weightEnd > weightStart {
 		ws, err := scanWeightBytes(path, weightStart, weightEnd)
 		if err != nil {
@@ -314,10 +315,17 @@ func Inspect(path string, opts Options) checks.Result {
 		r.Notes = fmt.Sprintf("%d embedded payload indicator(s) (%s)", len(r.Findings), invNote)
 		return r
 	}
-	if len(weightLeads) > 0 {
+	if len(metaLeads) > 0 || len(weightLeads) > 0 {
 		r.Status = checks.Lead
-		r.Findings = weightLeads
-		r.Notes = fmt.Sprintf("%d printable payload lead(s) in tensor bytes (%s). Needs review.", len(weightLeads), invNote)
+		r.Findings = append(metaLeads, weightLeads...)
+		switch {
+		case len(metaLeads) > 0 && len(weightLeads) > 0:
+			r.Notes = fmt.Sprintf("%d metadata SSRF URL lead(s) and %d printable payload lead(s) in tensor bytes (%s). Needs review.", len(metaLeads), len(weightLeads), invNote)
+		case len(metaLeads) > 0:
+			r.Notes = fmt.Sprintf("%d suspicious SSRF URL lead(s) in artifact metadata (%s). Needs review.", len(metaLeads), invNote)
+		default:
+			r.Notes = fmt.Sprintf("%d printable payload lead(s) in tensor bytes (%s). Needs review.", len(weightLeads), invNote)
+		}
 		return r
 	}
 
@@ -523,6 +531,9 @@ func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, err
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".py", ".sh", ".js", ".rb":
 			l.scripts++ // inventoried, not a failure: model repos ship these
+		}
+		if isConfigForSSRF(rel) {
+			l.leads = append(l.leads, scanConfigForSSRF(path, rel)...)
 		}
 		return nil
 	})

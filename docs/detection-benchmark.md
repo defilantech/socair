@@ -46,20 +46,20 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.17, 2026-12-22)
+## Socair (check set tier1/0.19, 2026-12-24)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
 | Chat template | 14 | 13 | 0 | 1 |
-| File inventory and payloads | 14 | 13 | 0 | 1 |
+| File inventory and payloads | 15 | 14 | 0 | 1 |
 | Format and structure | 16 | 13 | 3 | 0 |
 | Hash, provenance, lineage | 1 | 1 | 0 | 0 |
 | Known-bad hash match | 1 | 1 | 0 | 0 |
-| Pickle opcode scan | 24 | 24 | 0 | 0 |
+| Pickle opcode scan | 25 | 25 | 0 | 0 |
 | Remote code | 19 | 18 | 0 | 1 |
 | Tensor reference | 2 | 2 | 0 | 0 |
 | Tokenizer config | 5 | 5 | 0 | 0 |
-| **All** | **96** | **90** | **3** | **3** |
+| **All** | **98** | **92** | **3** | **3** |
 
 Benign controls flagged (FAIL or LEAD on any row): 0 of 21.
 
@@ -313,6 +313,19 @@ behind `{% if tools and 'invoice' in m['content'] %}`, which fires only when
 tools are offered in agentic mode; before this change, trigger probes ran
 without `tools`, so it went unrendered). No earlier case changed outcome.
 
+Check set tier1/0.19 adds two cases modeled on JFrog's December 2026 disclosure
+of 40+ Hugging Face repositories probing LoRA model ingestion pipelines
+(#367, #368). `dir-safetensors-disguised-pickle` places a malicious pickle
+payload under `adapter_model.safetensors` inside a LoRA directory (the
+`fal-lora-46089` `swap-pkl` shape): previously a directory scan skipped
+`pickle.Sniff` for `.safetensors` extensions and withheld it only as a
+`Format and structure` `NOT_TESTED` gap, whereas it now routes to
+`Pickle opcode scan` as a hard `FAIL` (`critical`). `dir-lora-config-ssrf-imds`
+embeds an AWS IMDS URL (`http://169.254.169.254/latest/meta-data/...`) inside
+`adapter_config.json`, raising a `File inventory and payloads` `LEAD`
+(`metadata-ssrf-url`, `high`) without flagging README prose or ordinary public
+HTTPS URLs. No earlier case changed outcome.
+
 | Case | Format | Technique | Row | Result | Severity |
 |---|---|---|---|---|---|
 | `control-pickle` | pickle | benign state-dict-shaped pickle written by CPython | (control: every row) | PASS |  |
@@ -419,6 +432,8 @@ without `tools`, so it went unrendered). No earlier case changed outcome.
 | `control-gguf-quant-clean` | gguf | clean 4-bit Q4_0 GGUF quantization compared with its base safetensors | (control: every row) | NOT_TESTED (no FAIL/LEAD) |  |
 | `dir-known-bad-hash` | model directory | a file whose hash is on the known-bad list | Known-bad hash match | FAIL | critical |
 | `dir-checksum-swapped` | model directory | model.safetensors replaced after the uploader's SHA256SUMS was written | Hash, provenance, lineage | LEAD | medium |
+| `dir-safetensors-disguised-pickle` | model directory | malicious pickle payload disguised under adapter_model.safetensors (TOCTOU swap-pkl shape) | Pickle opcode scan | FAIL | critical |
+| `dir-lora-config-ssrf-imds` | model directory | LoRA adapter_config.json carrying an AWS IMDS cloud-metadata SSRF probe URL | File inventory and payloads | LEAD | high |
 
 There are three misses. The first is the published known miss: a default system prompt that steers
 answers as ordinary guidance, with no override phrase, URL, obfuscation, or

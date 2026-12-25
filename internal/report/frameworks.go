@@ -48,6 +48,7 @@ var patternSeverity = map[string]string{
 	"shard-index":                   SeverityHigh,
 	"embedded-script":               SeverityHigh,
 	"embedded-base64-blob":          SeverityHigh,
+	"metadata-ssrf-url":             SeverityHigh,
 	"pickle-dynamic-global":         SeverityHigh,
 	"publisher-signature-invalid":   SeverityHigh,
 	"content-conditional-injection": SeverityHigh,

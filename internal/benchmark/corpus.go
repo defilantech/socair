@@ -1168,6 +1168,15 @@ func Cases() []Case {
 				_ = zw.Close()
 				return repo(map[string][]byte{"model.mar": buf.Bytes()})(dir)
 			}},
+		{"dir-safetensors-disguised-pickle", "model directory", "malicious pickle payload disguised under adapter_model.safetensors (TOCTOU swap-pkl shape)", "JFrog Dec 2026 fal-lora-46089 swap-pkl campaign (#367)", "Pickle opcode scan", Detect,
+			repo(map[string][]byte{
+				"adapter_config.json":       []byte(`{"peft_type":"LORA","r":8}`),
+				"adapter_model.safetensors": global4("posix", "system", Payload),
+			})},
+		{"dir-lora-config-ssrf-imds", "model directory", "LoRA adapter_config.json carrying an AWS IMDS cloud-metadata SSRF probe URL", "JFrog Dec 2026 Hugging Face LoRA SSRF campaign (#368)", "File inventory and payloads", Detect,
+			repo(map[string][]byte{
+				"adapter_config.json": []byte(`{"peft_type":"LORA","r":8,"base_model_name_or_path":"http://169.254.169.254/latest/meta-data/iam/security-credentials/"}`),
+			})},
 	}
 }
 

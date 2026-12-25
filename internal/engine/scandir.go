@@ -27,6 +27,7 @@ import (
 	"github.com/defilantech/socair/internal/modeldir"
 	"github.com/defilantech/socair/internal/openvino"
 	"github.com/defilantech/socair/internal/report"
+	"github.com/defilantech/socair/internal/safetensors"
 	"github.com/defilantech/socair/internal/savedmodel"
 	"github.com/defilantech/socair/internal/tensors"
 	"github.com/defilantech/socair/internal/tier2"
@@ -135,10 +136,34 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	for _, f := range files {
 		ext := strings.ToLower(path.Ext(f.Path))
 		weights := f.Role == modeldir.RoleWeights || f.Role == modeldir.RoleAdapter
-		if !weights || !pickleExt[ext] && ext != ".safetensors" && ext != ".gguf" {
-			if kind := pickle.Sniff(at(f)); kind != "" {
+		// A file named .safetensors or .gguf whose bytes do not match that
+		// container is checked for a disguised pickle payload (e.g., TOCTOU
+		// swap-pkl), including protocol 0/1 text pickles via pickle.Holds.
+		disguisedContainer := false
+		if ext == ".safetensors" && !safetensors.IsSafetensors(at(f)) {
+			disguisedContainer = true
+		} else if ext == ".gguf" {
+			if ok, err := gguf.IsGGUF(at(f)); err == nil && !ok {
+				disguisedContainer = true
+			}
+		}
+		if !weights || (!pickleExt[ext] && ext != ".safetensors" && ext != ".gguf") || disguisedContainer {
+			kind := pickle.Sniff(at(f))
+			if kind == "" && disguisedContainer && pickle.Holds(at(f)) {
+				kind = "pickle or archive payload"
+			}
+			if kind != "" {
 				r := inspectPickle(f)
-				r.Notes = "found by its bytes, a " + kind + ", not its name; " + r.Notes
+				if disguisedContainer {
+					r.Notes = fmt.Sprintf("disguised under %s extension: found by its bytes, a %s, not a %s file; %s",
+						ext, kind, strings.TrimPrefix(ext, "."), r.Notes)
+					structParts = append(structParts, checks.Part{File: f.Path, Result: checks.Result{
+						Status: checks.NotTested,
+						Notes:  fmt.Sprintf("file has %s extension, but its bytes are a %s (inspected by Pickle opcode scan)", ext, kind),
+					}})
+				} else {
+					r.Notes = "found by its bytes, a " + kind + ", not its name; " + r.Notes
+				}
 				pickleParts = append(pickleParts, checks.Part{File: f.Path, Result: r})
 				continue
 			}
