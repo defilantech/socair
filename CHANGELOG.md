@@ -7,6 +7,13 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.15](https://github.com/defilantech/socair/compare/v0.1.0-rc.14...v0.1.0-rc.15) (2026-12-25)
+
+
+### Fixes
+
+* **inventory:** require payload alphabet structure in weight-printable-run ([#375](https://github.com/defilantech/socair/issues/375)) ([cb60ef8](https://github.com/defilantech/socair/commit/cb60ef81a38190a1d47421ad4a4d2e8edf3c5f45))
+
 ## [0.1.0-rc.14](https://github.com/defilantech/socair/compare/v0.1.0-rc.13...v0.1.0-rc.14) (2026-12-25)
 
 
