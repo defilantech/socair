@@ -2156,6 +2156,19 @@ community GGUF quants (Apple Silicon CPU, pure Go, no GPU or Python):
 
 **What is not yet measured:** Cross-quantization divergence (`builtin:quant-differential` comparing a benign Q4_K_M/NVFP4 model against a separate BF16/FP8 reference endpoint) has not yet been swept across a multi-family corpus; the default `SOCAIR_PROBE_QUANT_ENVELOPE = 0.35` is an initial conservative envelope to calibrate as multi-family pairs are measured.
 
+## Weight-byte printable-run calibration on frontier MXFP8/BF16 weights (2026-12-24, check set tier1/0.20)
+
+Scanning all 48 safetensors shards (475.25 GiB / 510,296,712,944 bytes) of a real `DeepSeek-V4.1-Flash` deployment on `tier1/0.19` produced zero hard `FAIL`s and 48/48 `Format and structure: PASS`, but surfaced two benign numeric patterns that tripped `weight-printable-run` (`LEAD`, medium) on 46 of 48 shards:
+
+1. **Clustered `BF16` normalization weights (`model-00001-of-00048.safetensors`, byte-for-byte identical to upstream stock):** `vision.norm.weight` (`shape: [1024]`, values clustered near `~0.05`, `0x3d46..0x3d6a`) has a constant high byte `'='` (`0x3d`, stride-2 even-lane `top2 = 1.00`) alternating with printable mantissa bytes (`'F'..'j'`), producing a 531-byte printable ASCII run in `raw`.
+2. **`F8_E8M0` MXFP8 block exponent scale tensors (`model-00003`..`00048`, 1,160 scale tensors per shard):** each byte is a bias-127 exponent, so normal scales (`2^-32..2^-1`) fall in `0x5f..0x7e` (`_`..`~`, 100% printable ASCII). Every local 512-byte window had at most 5 distinct bytes and Shannon entropy `<= 1.57 bits/byte`, but `findPrintableRun` counted distinct bytes across unbounded multi-tensor runs, emitting 4 `weight-printable-run` leads per shard (`raw`, `u16-low-byte`, `u32-low-byte`, `u32-low-2bytes`).
+
+`tier1/0.20` (#371) replaces the unbounded run-wide `distinct >= 8` test with a sliding 512-byte window requiring local `distinct >= 12`, local Shannon entropy `>= 3.0 bits/byte`, and no stride-2 (`>= 85%` top-2 bytes) or stride-4 (`>= 90%` top-2 bytes) float exponent-lane dominance. Re-measured on real `DeepSeek-V4.1-Flash` shards:
+
+- `model-00001-of-00048.safetensors` (148,029,440 tensor bytes, `BF16` including `vision.norm.weight`): **1 LEAD -> 0 payload indicators**.
+- `model-00003-of-00048.safetensors` (7,415,203,288 tensor bytes, 2,342 tensors including 1,160 `F8_E8M0` scale tensors, `BF16`, `F32`, `F8_E4M3`, `I8`): **4 LEADs -> 0 payload indicators**.
+- All unit and benchmark tests pass, including cleartext script/reverse-shell payloads embedded directly inside `F8_E8M0` scale runs, hex payloads, and every `weight-embedded-payload` (`ELF`, `PE`, `Mach-O`, `ZIP`, `gzip`, `shebang`) hard `FAIL` case across raw, low-order byte lanes, and bit-planes 0-2.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

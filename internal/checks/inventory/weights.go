@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	"github.com/defilantech/socair/internal/checks"
@@ -18,7 +19,8 @@ const (
 	weightChunkSize     = 1 << 20 // 1 MiB per read
 	weightChunkOverlap  = 4080    // 85 * 48 bytes
 	weightMinASCIIRun   = 512
-	weightMinASCIIChars = 8
+	weightMinASCIIChars = 12
+	weightMinASCIIEnt   = 3.0 // bits/byte: hex ~3.9, code/prose ~4.2-5.2, base64 ~5.8-6.0; F8_E8M0 scales <= 2.0
 	weightMinGzipOut    = 1024
 	weightMaxFindings   = 5
 )
@@ -559,7 +561,9 @@ func isPrintableASCII(c byte) bool {
 }
 
 // findPrintableRun finds the first contiguous run of at least minLen printable
-// ASCII bytes containing at least minDistinct distinct byte values.
+// ASCII bytes that contains at least one minLen-byte window resembling
+// cleartext or encoded payload data (high local diversity and Shannon entropy,
+// without stride-2 or stride-4 float exponent-lane dominance).
 func findPrintableRun(data []byte, minLen, minDistinct int) (start, length int) {
 	runStart := -1
 	for i := 0; i <= len(data); i++ {
@@ -571,8 +575,13 @@ func findPrintableRun(data []byte, minLen, minDistinct int) (start, length int) 
 		}
 		if runStart >= 0 {
 			n := i - runStart
-			if n >= minLen && distinctCount(data[runStart:i]) >= minDistinct {
-				return runStart, n
+			if n >= minLen {
+				if off, ok := findPayloadWindow(data[runStart:i], minLen, minDistinct); ok {
+					if off == 0 {
+						return runStart, n
+					}
+					return runStart + off, minLen
+				}
 			}
 			runStart = -1
 		}
@@ -580,14 +589,93 @@ func findPrintableRun(data []byte, minLen, minDistinct int) (start, length int) 
 	return -1, 0
 }
 
-func distinctCount(b []byte) int {
-	var seen [128]bool
-	n := 0
-	for _, c := range b {
-		if c < 128 && !seen[c] {
-			seen[c] = true
-			n++
+// findPayloadWindow slides a winLen window across a printable ASCII run in
+// half-window steps (plus the trailing window) so a real payload embedded
+// inside a long benign scale run cannot hide behind low-entropy neighbors.
+func findPayloadWindow(run []byte, winLen, minDistinct int) (int, bool) {
+	if len(run) < winLen {
+		return -1, false
+	}
+	step := winLen / 2
+	if step < 1 {
+		step = 1
+	}
+	for off := 0; off+winLen <= len(run); off += step {
+		if isPayloadLikeASCII(run[off:off+winLen], minDistinct) {
+			return off, true
 		}
 	}
-	return n
+	tail := len(run) - winLen
+	if tail%step != 0 && isPayloadLikeASCII(run[tail:tail+winLen], minDistinct) {
+		return tail, true
+	}
+	return -1, false
+}
+
+// isPayloadLikeASCII distinguishes cleartext/code/base64/hex payloads from
+// structured numeric tensors that happen to map into printable ASCII bytes
+// (such as F8_E8M0 MXFP8 block exponent scales or clustered BF16/F16/F32
+// normalization weights).
+func isPayloadLikeASCII(w []byte, minDistinct int) bool {
+	var freq [128]int
+	distinct := 0
+	for _, c := range w {
+		if c >= 128 {
+			return false
+		}
+		if freq[c] == 0 {
+			distinct++
+		}
+		freq[c]++
+	}
+	if distinct < minDistinct {
+		return false
+	}
+	var ent float64
+	invN := 1.0 / float64(len(w))
+	for _, c := range freq {
+		if c > 0 {
+			p := float64(c) * invN
+			ent -= p * math.Log2(p)
+		}
+	}
+	if ent < weightMinASCIIEnt {
+		return false
+	}
+	// Reject periodic float exponent lanes: clustered BF16/F16 weights put
+	// nearly every even or odd byte into 1-2 exponent values (e.g. 0x3d '='),
+	// and clustered F32 weights do the same on one mod-4 lane (e.g. 0x38..0x3f).
+	if hasDominantLane(w, 2, 0.85) || hasDominantLane(w, 4, 0.90) {
+		return false
+	}
+	return true
+}
+
+// hasDominantLane reports whether any phase k in [0, stride) has its top-2
+// most frequent byte values covering at least threshold of that lane.
+func hasDominantLane(w []byte, stride int, threshold float64) bool {
+	for k := 0; k < stride; k++ {
+		var freq [128]int
+		laneLen := 0
+		for i := k; i < len(w); i += stride {
+			freq[w[i]]++
+			laneLen++
+		}
+		if laneLen == 0 {
+			continue
+		}
+		top1, top2 := 0, 0
+		for _, c := range freq {
+			if c >= top1 {
+				top2 = top1
+				top1 = c
+			} else if c > top2 {
+				top2 = c
+			}
+		}
+		if float64(top1+top2) >= threshold*float64(laneLen) {
+			return true
+		}
+	}
+	return false
 }
