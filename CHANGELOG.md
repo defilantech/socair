@@ -7,6 +7,13 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.16](https://github.com/defilantech/socair/compare/v0.1.0-rc.15...v0.1.0-rc.16) (2026-12-25)
+
+
+### Fixes
+
+* **chattemplate:** respect local Jinja variable shadowing for module checks ([#380](https://github.com/defilantech/socair/issues/380)) ([3dab97c](https://github.com/defilantech/socair/commit/3dab97cec2cd5df5883f85352fe9001422829ad1))
+
 ## [0.1.0-rc.15](https://github.com/defilantech/socair/compare/v0.1.0-rc.14...v0.1.0-rc.15) (2026-12-25)
 
 
