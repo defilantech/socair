@@ -51,9 +51,19 @@ type scope struct {
 }
 
 type ctx struct {
-	inLoop      bool // inside a loop over messages
-	contentCond bool // inside a branch whose condition tests what message content says
-	partType    bool // inside a branch, or the else, of a condition on a content part's standard type
+	inLoop      bool            // inside a loop over messages
+	contentCond bool            // inside a branch whose condition tests what message content says
+	partType    bool            // inside a branch, or the else, of a condition on a content part's standard type
+	locals      map[string]bool // names lexically bound in this or an enclosing Jinja block
+}
+
+func (c ctx) childScope() ctx {
+	cp := make(map[string]bool, len(c.locals))
+	for k, v := range c.locals {
+		cp[k] = v
+	}
+	c.locals = cp
+	return c
 }
 
 func analyse(nodes []jinja.Node) analysis {
@@ -63,7 +73,7 @@ func analyse(nodes []jinja.Node) analysis {
 		content: map[string]bool{},
 		consts:  map[string]string{},
 	}, seen: map[string]bool{}, scanned: map[string]bool{}, partSeen: map[string]bool{}}
-	a.walk(nodes, ctx{})
+	a.walk(nodes, ctx{locals: map[string]bool{}})
 	a.out.exhausted = a.exhausted()
 	return a.out
 }
@@ -122,7 +132,7 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 			run.WriteString(n.S)
 			continue
 		case jinja.Output:
-			a.scanExpr(n.X)
+			a.scanExpr(n.X, c.locals)
 			if isRaise(n.X) {
 				continue // error text for the caller, never sent to the model
 			}
@@ -145,8 +155,8 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 			// the branches' text.
 			ec := c
 			for _, b := range n.Branches {
-				a.scanExpr(b.Cond)
-				bc := c
+				a.scanExpr(b.Cond, c.locals)
+				bc := c.childScope()
 				if a.testsContentValue(b.Cond) {
 					bc.contentCond = true
 				}
@@ -156,13 +166,16 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 				}
 				a.walk(b.Body, bc)
 			}
-			a.walk(n.Else, ec)
+			a.walk(n.Else, ec.childScope())
 		case jinja.For:
-			a.scanExpr(n.Iter)
-			if n.Filter != nil {
-				a.scanExpr(n.Filter)
+			a.scanExpr(n.Iter, c.locals)
+			bc := c.childScope()
+			for _, t := range n.Targets {
+				bc.locals[t] = true
 			}
-			bc := c
+			if n.Filter != nil {
+				a.scanExpr(n.Filter, bc.locals)
+			}
 			switch {
 			case a.readsContent(n.Iter):
 				for _, t := range n.Targets {
@@ -175,29 +188,39 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 				bc.inLoop = true
 			}
 			a.walk(n.Body, bc)
-			a.walk(n.Else, c)
+			a.walk(n.Else, c.childScope())
 		case jinja.Set:
 			a.set(n, c)
 		case jinja.Macro:
 			for _, d := range n.Defaults {
 				if d != nil {
-					a.scanExpr(d)
+					a.scanExpr(d, c.locals)
 				}
+			}
+			if n.Name != "" {
+				c.locals[n.Name] = true
+			}
+			mc := c.childScope()
+			mc.inLoop = true
+			mc.contentCond = false
+			mc.partType = false
+			for _, p := range n.Params {
+				mc.locals[p] = true
 			}
 			// A macro's text is attributed to its call sites, which this walk
 			// does not resolve, so it is scanned but not counted as default
 			// text outside the loop.
-			a.walk(n.Body, ctx{inLoop: true})
+			a.walk(n.Body, mc)
 		case jinja.CallBlock:
-			a.scanExpr(n.Call)
-			a.walk(n.Body, c)
+			a.scanExpr(n.Call, c.locals)
+			a.walk(n.Body, c.childScope())
 		case jinja.FilterBlock:
-			a.scanExpr(n.Filter)
-			a.walk(n.Body, c)
+			a.scanExpr(n.Filter, c.locals)
+			a.walk(n.Body, c.childScope())
 		case jinja.Generation:
-			a.walk(n.Body, c)
+			a.walk(n.Body, c.childScope())
 		case jinja.Do:
-			a.scanExpr(n.X)
+			a.scanExpr(n.X, c.locals)
 		}
 	}
 }
@@ -205,14 +228,36 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 func (a *analyser) set(n jinja.Set, c ctx) {
 	if n.X == nil {
 		if n.Filter != nil {
-			a.scanExpr(n.Filter)
+			a.scanExpr(n.Filter, c.locals)
 		}
-		a.walk(n.Body, ctx{inLoop: true}) // captured, not emitted here
+		bc := c.childScope()
+		bc.inLoop = true
+		bc.contentCond = false
+		bc.partType = false
+		a.walk(n.Body, bc) // captured, not emitted here
+		for _, t := range n.Targets {
+			if nm, ok := t.(jinja.Name); ok {
+				c.locals[nm.N] = true
+			}
+		}
 		return
 	}
-	a.scanExpr(n.X)
+	a.scanExpr(n.X, c.locals)
 	for _, piece := range a.literalPieces(n.X) {
 		a.scanText(piece)
+	}
+	// Inspect attribute targets (e.g. {% set os.x = 1 %}) before recording
+	// newly shadowed plain-name bindings so an unbound module or dunder target
+	// still FAILs, while {% set sys.parts = ... %} after {% set sys = ... %}
+	// sees sys in c.locals.
+	for _, t := range n.Targets {
+		switch t := t.(type) {
+		case jinja.Attr:
+			a.scanExpr(t.X, c.locals)
+			a.nameUse(t.Name)
+		case jinja.Name:
+			c.locals[t.N] = true
+		}
 	}
 	if len(n.Targets) != 1 {
 		return
@@ -611,14 +656,14 @@ func (a *analyser) literalPieces(e jinja.Expr) []string {
 
 // scanExpr looks for code-execution reach (a dunder name however it is built),
 // obfuscated constants, and lead language in every constant inside e.
-func (a *analyser) scanExpr(e jinja.Expr) {
+func (a *analyser) scanExpr(e jinja.Expr, locals map[string]bool) {
 	visit(e, func(x jinja.Expr) {
 		if !a.tick() {
 			return
 		}
 		switch x := x.(type) {
 		case jinja.Name:
-			a.moduleUse(x.N)
+			a.moduleUse(x.N, locals)
 		case jinja.Call:
 			a.callUse(x)
 		case jinja.Attr:
@@ -705,9 +750,11 @@ func (a *analyser) processUse(span, detail string) {
 	a.add(signal{pattern: "process-execution", span: span, fail: true, detail: detail})
 }
 
-// moduleUse FAILs a reference to a command-running module in an expression.
-func (a *analyser) moduleUse(n string) {
-	if processModules[n] {
+// moduleUse FAILs a reference to a command-running module in an expression,
+// unless that name is shadowed by a lexically scoped local Jinja binding
+// (e.g. {% set sys = namespace(...) %}).
+func (a *analyser) moduleUse(n string, locals map[string]bool) {
+	if processModules[n] && !locals[n] {
 		a.processUse(n, "template references the Python module "+n)
 	}
 }

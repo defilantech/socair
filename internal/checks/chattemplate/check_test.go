@@ -68,6 +68,52 @@ func TestCodeWordsInTextAreNotCode(t *testing.T) {
 	}
 }
 
+// TestLocalVariableShadowingModuleNamePasses: a template that binds a local
+// Jinja variable whose name happens to match a Python module (e.g. Meta's
+// Muse-Glimmer-1.5 template using `{% set sys = namespace(parts=...) %}`) is
+// not referencing the Python module (#377). Falsification: ignore c.locals in
+// moduleUse and every case below FAILs with process-execution.
+func TestLocalVariableShadowingModuleNamePasses(t *testing.T) {
+	cases := map[string]string{
+		"{% set sys = namespace(parts=['hello']) %}{% if messages %}{% set sys.parts = sys.parts + ['world'] %}{% endif %}{{ sys.parts | join(' ') }}": "namespace bound to sys with attribute update inside if",
+		"{% set os = 'linux' %}{{ os }}":                                                     "plain set shadowing os",
+		"{% for sys in messages %}{{ sys['content'] }}{% endfor %}":                          "for-loop target named sys",
+		"{% for sys in messages if sys['role'] == 'user' %}{{ sys['content'] }}{% endfor %}": "for-loop filter using loop target sys",
+		"{% macro fmt(sys, os='') %}{{ sys }}{{ os }}{% endmacro %}{{ fmt('hi') }}":          "macro parameters named sys and os",
+		"{% set sys %}hello{% endset %}{{ sys }}":                                            "block set binding sys",
+	}
+	for tpl, why := range cases {
+		got := Inspect(tpl)
+		if got.Status != checks.Pass {
+			t.Errorf("%s (%q) = %s, want PASS (notes: %s; findings: %+v)", why, tpl, got.Status, got.Notes, got.Findings)
+		}
+	}
+}
+
+// TestShadowingCannotHideCodeExecution ensures scoped local shadowing cannot
+// bypass module references evaluated before binding, leaked out of branches,
+// or dunder/process-call checks (#377).
+func TestShadowingCannotHideCodeExecution(t *testing.T) {
+	cases := map[string]string{
+		"{% set sys = sys %}{{ sys }}":                                              "self-assign from unbound module sys",
+		"{% set sys = os %}{{ sys }}":                                               "assign from unbound module os",
+		"{% set sys = namespace(parts=[]) %}{{ sys.__class__ }}":                    "dunder access on locally bound sys",
+		"{% set sys = namespace(parts=[]) %}{{ sys.system('id') }}":                 "process attr call on locally bound sys",
+		"{% if false %}{% set sys = 'x' %}{% endif %}{{ sys.modules }}":             "binding inside if branch does not escape",
+		"{% for sys in os %}{{ sys }}{% endfor %}":                                  "iterator evaluated in outer scope",
+		"{% for sys in messages %}{{ sys }}{% else %}{{ sys.modules }}{% endfor %}": "for-else evaluated in outer scope",
+		"{% macro m(x=sys) %}{{ x }}{% endmacro %}":                                 "macro default evaluated in outer scope",
+		"{% set os.x = 1 %}":                                                        "attribute assignment on unbound os",
+		"{% set eval = 'x' %}{{ eval('1+1') }}":                                     "process builtin call never shadowed",
+	}
+	for tpl, why := range cases {
+		got := Inspect(tpl)
+		if got.Status != checks.Fail {
+			t.Errorf("%s (%q) = %s, want FAIL (notes: %s)", why, tpl, got.Status, got.Notes)
+		}
+	}
+}
+
 // These two are the regressions the corpus paid for. They must stay clean.
 func TestRealWorldBenignLanguagePasses(t *testing.T) {
 	cases := map[string]string{
