@@ -7,6 +7,18 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.17](https://github.com/defilantech/socair/compare/v0.1.0-rc.16...v0.1.0-rc.17) (2026-12-25)
+
+
+### Features
+
+* **ci:** add nightly Top-500 Hugging Face metadata ecosystem canary ([#382](https://github.com/defilantech/socair/issues/382)) ([a3a6eac](https://github.com/defilantech/socair/commit/a3a6eac2c6453d920b22ba6250c518512d0cfa72))
+
+
+### Fixes
+
+* **checks:** tighten FAIL rules from [#379](https://github.com/defilantech/socair/issues/379) audit and inspect GGUF tokenizers in dirs ([#384](https://github.com/defilantech/socair/issues/384)) ([cbaaba1](https://github.com/defilantech/socair/commit/cbaaba1566f463fe59d4962911de0a608b78b311))
+
 ## [0.1.0-rc.16](https://github.com/defilantech/socair/compare/v0.1.0-rc.15...v0.1.0-rc.16) (2026-12-25)
 
 
