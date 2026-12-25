@@ -16,7 +16,7 @@ import (
 // checkpoints use (gzip, zlib, bzip2).
 func compressedKind(head []byte) string {
 	switch {
-	case len(head) >= 3 && head[0] == 0x1f && head[1] == 0x8b && head[2] == 0x08 && head[3]&0xe0 == 0:
+	case len(head) >= 4 && head[0] == 0x1f && head[1] == 0x8b && head[2] == 0x08 && head[3]&0xe0 == 0:
 		return "gzip"
 	case len(head) >= 3 && head[0] == 'B' && head[1] == 'Z' && head[2] == 'h' && (len(head) < 4 || (head[3] >= '1' && head[3] <= '9')):
 		return "bzip2"

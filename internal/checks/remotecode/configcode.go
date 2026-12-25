@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -12,7 +13,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/defilantech/socair/internal/checks/pickle"
 	"github.com/defilantech/socair/internal/modeldir"
 )
 
@@ -150,32 +150,90 @@ func scanYAMLConfig(rel string, b []byte) []override {
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	lineNo := 0
+	inBlockScalar := false
+	blockIndent := 0
 	for sc.Scan() && len(out) < maxRefsPerFile {
 		lineNo++
 		line := sc.Text()
 		trimmed := strings.TrimSpace(line)
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if inBlockScalar {
+			if trimmed == "" || indent > blockIndent {
+				continue
+			}
+			inBlockScalar = false
+		}
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if m := unsafeYAMLTag.FindString(line); m != "" {
+		// Strip inline YAML comments outside quotes before checking tags.
+		code := stripYAMLComment(line)
+		if m := unsafeYAMLTag.FindString(code); m != "" {
 			out = append(out, override{
 				pattern: "config-unsafe-yaml-tag",
-				where:   rel,
+				where:   fmt.Sprintf("%s:%d", rel, lineNo),
 				what:    m,
 				fail:    true,
 				detail:  "YAML config carries a Python object instantiation tag (" + m + "), which executes arbitrary code under yaml.load",
 			})
 			continue
 		}
-		if m := yamlTargetLine.FindStringSubmatch(line); len(m) == 3 {
+		if m := yamlTargetLine.FindStringSubmatch(code); len(m) == 3 {
 			key := m[1]
 			val := cleanYAMLValue(m[2])
-			if o, ok := classifyCodeTarget(rel+": "+key, val); ok {
+			if o, ok := classifyCodeTarget(fmt.Sprintf("%s:%d: %s", rel, lineNo, key), val); ok {
 				out = append(out, o)
 			}
 		}
+		if opensYAMLBlockScalar(code) {
+			inBlockScalar = true
+			blockIndent = indent
+		}
 	}
 	return out
+}
+
+func stripYAMLComment(line string) string {
+	inSQ, inDQ := false, false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\'':
+			if !inDQ {
+				inSQ = !inSQ
+			}
+		case '"':
+			if !inSQ {
+				inDQ = !inDQ
+			}
+		case '#':
+			if !inSQ && !inDQ && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+				return line[:i]
+			}
+		}
+	}
+	return line
+}
+
+func opensYAMLBlockScalar(code string) bool {
+	t := strings.TrimSpace(code)
+	i := strings.IndexByte(t, ':')
+	if i < 0 {
+		return false
+	}
+	rest := strings.TrimSpace(t[i+1:])
+	if rest == "" {
+		return false
+	}
+	if rest[0] != '|' && rest[0] != '>' {
+		return false
+	}
+	// Valid block scalar indicator: | or > optionally followed by chomping (+/-) and indent digit.
+	for _, r := range rest[1:] {
+		if r != '+' && r != '-' && (r < '1' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // cleanYAMLValue strips inline comments and surrounding quotes from a scalar
@@ -225,12 +283,98 @@ func splitDottedTarget(target string) (mod, name string) {
 	return "builtins", target
 }
 
+// dangerousConfigModules are Python modules whose callables execute OS
+// commands, arbitrary code, or unsafe deserialization when instantiated from a
+// Hydra/NeMo/Lightning config. Benign config helpers such as functools.partial,
+// pathlib.Path, and os.path.join remain LEAD (for review) rather than FAIL.
+var dangerousConfigModules = map[string]bool{
+	"subprocess":  true,
+	"posix":       true,
+	"nt":          true,
+	"pty":         true,
+	"commands":    true,
+	"popen2":      true,
+	"importlib":   true,
+	"runpy":       true,
+	"pickle":      true,
+	"_pickle":     true,
+	"cPickle":     true,
+	"marshal":     true,
+	"dill":        true,
+	"cloudpickle": true,
+	"ctypes":      true,
+	"webbrowser":  true,
+	"socket":      true,
+	"http":        true,
+	"urllib":      true,
+	"ftplib":      true,
+	"smtplib":     true,
+	"telnetlib":   true,
+	"code":        true,
+}
+
+var dangerousConfigPairs = map[string]bool{
+	"os.system":              true,
+	"os.popen":               true,
+	"os.popen2":              true,
+	"os.popen3":              true,
+	"os.popen4":              true,
+	"os.execl":               true,
+	"os.execle":              true,
+	"os.execlp":              true,
+	"os.execlpe":             true,
+	"os.execv":               true,
+	"os.execve":              true,
+	"os.execvp":              true,
+	"os.execvpe":             true,
+	"os.spawnl":              true,
+	"os.spawnle":             true,
+	"os.spawnlp":             true,
+	"os.spawnlpe":            true,
+	"os.spawnv":              true,
+	"os.spawnve":             true,
+	"os.spawnvp":             true,
+	"os.spawnvpe":            true,
+	"os.startfile":           true,
+	"os.remove":              true,
+	"os.unlink":              true,
+	"shutil.rmtree":          true,
+	"builtins.eval":          true,
+	"builtins.exec":          true,
+	"builtins.compile":       true,
+	"builtins.__import__":    true,
+	"builtins.open":          true,
+	"__builtin__.eval":       true,
+	"__builtin__.exec":       true,
+	"__builtin__.compile":    true,
+	"__builtin__.__import__": true,
+	"__builtin__.open":       true,
+	"yaml.load":              true,
+	"yaml.unsafe_load":       true,
+	"torch.load":             true,
+	"torch.jit.load":         true,
+	"numpy.load":             true,
+	"joblib.load":            true,
+	"operator.attrgetter":    false, // explicitly not FAIL
+	"functools.partial":      false, // common Hydra pattern -> LEAD
+	"pathlib.Path":           false, // common Hydra pattern -> LEAD
+	"os.path.join":           false, // common Hydra pattern -> LEAD
+}
+
 func isDangerousTarget(mod, name, full string) bool {
-	if pickle.Dangerous(mod, name) {
+	if v, ok := dangerousConfigPairs[full]; ok {
+		return v
+	}
+	if v, ok := dangerousConfigPairs[mod+"."+name]; ok {
+		return v
+	}
+	top := mod
+	if i := strings.IndexByte(top, '.'); i >= 0 {
+		top = top[:i]
+	}
+	if dangerousConfigModules[top] {
 		return true
 	}
-	// Also check if the full dotted path starts with a dangerous top-level
-	// module (e.g., os.system, subprocess.Popen, builtins.eval).
 	switch full {
 	case "exec", "eval", "__import__", "compile", "open", "system", "popen":
 		return true

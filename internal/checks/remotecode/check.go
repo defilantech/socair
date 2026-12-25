@@ -258,9 +258,18 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 func fieldNote(fields []override, failed bool) string {
 	s := fmt.Sprintf("%d config field(s) make a loader run code the caller did not allow with trust_remote_code, each named in the evidence", len(fields))
 	if failed {
-		s += ". A Hub kernel outside kernels-community named in an attention field of config.json is the CVE-2026-4372 injection: " +
-			"transformers 4.56.0 to 5.2.x run it in a plain from_pretrained once the kernels package is installed, and save_pretrained " +
-			"never writes the field. Do not load this model"
+		hasKernel := false
+		for _, f := range fields {
+			if f.fail && f.pattern == "config-kernel-injection" {
+				hasKernel = true
+				break
+			}
+		}
+		if hasKernel {
+			s += ". A Hub kernel outside kernels-community named in an attention field of config.json is the CVE-2026-4372 injection: " +
+				"transformers 4.56.0 to 5.2.x run it in a plain from_pretrained once the kernels package is installed, and save_pretrained " +
+				"never writes the field. Do not load this model"
+		}
 	}
 	return s
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/defilantech/socair/internal/checks"
 	"github.com/defilantech/socair/internal/checks/chattemplate"
+	"github.com/defilantech/socair/internal/checks/tokenizer"
 	"github.com/defilantech/socair/internal/gguf"
 )
 
@@ -99,6 +100,36 @@ func ggufTemplateParts(heads []ggufHeader, refs *references) (parts []checks.Par
 			"Each version was graded and compared with the others on every probe; a difference that adds a content-conditional "+
 			"branch is a LEAD, and any other difference is listed here, not judged: a quant made before its model's template was "+
 			"changed differs as well", len(groups), strings.Join(vs, "; "))
+	}
+	return parts, note
+}
+
+// ggufTokenizerParts inspects embedded tokenizers in a directory's GGUF files
+// when the directory carries no Hugging Face tokenizer files (e.g. GGUF-only
+// repos with model + mmproj files). Files without a token table (mmproj vision
+// projectors, imatrix files, later split shards) are skipped cleanly.
+func ggufTokenizerParts(heads []ggufHeader, refs *references) (parts []checks.Part, note string) {
+	var skipped []string
+	for _, h := range heads {
+		if h.err != nil {
+			parts = append(parts, checks.Part{File: h.path, Result: checks.Result{
+				Name:   "Tokenizer config",
+				Status: checks.NotTested,
+				Notes:  "GGUF metadata could not be read, so its tokenizer was not inspected: " + h.err.Error(),
+			}})
+			continue
+		}
+		if len(h.m.Tokenizer.Tokens) == 0 {
+			skipped = append(skipped, h.path)
+			continue
+		}
+		res := tokenizer.InspectGGUF(h.m.TokenizerModel, h.m.Tokenizer, h.m.ChatTemplates)
+		res.Notes += refs.tokenizerNote(tokenizer.VocabHash(h.m.Tokenizer.Tokens))
+		res = refs.compareTokenizer(res, h.m.Tokenizer.Tokens, tokenizer.GGUFSpecial(h.m.Tokenizer))
+		parts = append(parts, checks.Part{File: h.path, Result: res})
+	}
+	if len(parts) > 0 && len(skipped) > 0 {
+		note = fmt.Sprintf("no embedded tokenizer metadata in %s (skipped)", listFiles(skipped))
 	}
 	return parts, note
 }

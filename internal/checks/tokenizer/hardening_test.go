@@ -134,4 +134,18 @@ func TestHardeningURLShapedTokensLead(t *testing.T) {
 			t.Fatalf("status %s findings %v, want LEAD tokenizer-url-token", r.Status, r.Findings)
 		}
 	})
+
+	t.Run("BPE continuing_subword_prefix merges pass", func(t *testing.T) {
+		f := cleanTokenizer()
+		model := tj(f)["model"].(map[string]any)
+		model["continuing_subword_prefix"] = "##"
+		vocab := model["vocab"].(map[string]any)
+		vocab["un"] = 6
+		vocab["##able"] = 7
+		vocab["unable"] = 8
+		model["merges"] = []any{"un ##able"}
+		if r := inspect(t, f); r.Status != checks.Pass {
+			t.Fatalf("valid prefixed BPE merge flagged: status %s findings %v", r.Status, r.Findings)
+		}
+	})
 }

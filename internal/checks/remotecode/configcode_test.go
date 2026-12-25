@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/defilantech/socair/internal/checks"
@@ -110,11 +111,39 @@ func TestConfigAsCodeAndLoaderScripts(t *testing.T) {
 	t.Run("clean YAML and pinned requirements.txt pass", func(t *testing.T) {
 		r := inspect(t, map[string]string{
 			"config.json":      `{"model_type":"llama"}`,
-			"hparams.yaml":     "learning_rate: 0.001\nbatch_size: 32\n",
+			"hparams.yaml":     "learning_rate: 0.001\nbatch_size: 32\ndescription: |\n  never pass !!python/object/apply:os.system to yaml.load\n",
 			"requirements.txt": "torch==2.5.0\ntransformers==4.50.0\n",
 		})
 		if r.Status != checks.Pass {
 			t.Fatalf("status %s findings %+v, want PASS", r.Status, r.Findings)
+		}
+	})
+
+	t.Run("benign Hydra helper targets are LEAD not FAIL", func(t *testing.T) {
+		for _, target := range []string{"functools.partial", "pathlib.Path", "os.path.join"} {
+			r := inspect(t, map[string]string{
+				"config.json": `{"model_type":"llama"}`,
+				"hydra.yaml":  "_target_: " + target + "\n",
+			})
+			if r.Status != checks.Lead {
+				t.Errorf("target %q: status %s findings %+v, want LEAD", target, r.Status, r.Findings)
+			}
+		}
+	})
+
+	t.Run("YAML FAIL omits unrelated CVE-2026-4372 Hub-kernel note", func(t *testing.T) {
+		r := inspect(t, map[string]string{
+			"config.json": `{"model_type":"llama"}`,
+			"bad.yaml":    "_target_: os.system\n",
+		})
+		if r.Status != checks.Fail {
+			t.Fatalf("status %s, want FAIL", r.Status)
+		}
+		if strings.Contains(r.Notes, "CVE-2026-4372") {
+			t.Fatalf("YAML FAIL notes erroneously mention CVE-2026-4372: %s", r.Notes)
+		}
+		if len(r.Findings) == 0 || !strings.Contains(r.Findings[0].Span, "bad.yaml:1") {
+			t.Fatalf("expected line number in span, got %+v", r.Findings)
 		}
 	})
 }

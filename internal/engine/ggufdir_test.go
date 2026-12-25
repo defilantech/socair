@@ -149,3 +149,20 @@ func TestHFAndGGUFTemplatesShareARow(t *testing.T) {
 		t.Fatalf("chat template %s: %s | %s", r.Status, r.Evidence, r.Notes)
 	}
 }
+
+// A GGUF-only directory (no HF tokenizer.json) inspects embedded GGUF
+// tokenizers while skipping projector/mmproj GGUFs that carry no vocabulary.
+func TestGGUFOnlyDirectoryInspectsEmbeddedTokenizer(t *testing.T) {
+	modelKVs := append(append([]gguftest.KV(nil), gguftest.Vocab()...), gguftest.Str("tokenizer.chat_template", quantTemplate))
+	d := scanRepo(t, ggufRepo(t, map[string][]byte{
+		"model-Q8_0.gguf":  gguftest.BuildGGUF(modelKVs),
+		"mmproj-BF16.gguf": gguftest.BuildGGUF([]gguftest.KV{gguftest.Str("general.architecture", "clip")}),
+	}))
+	r := row(d, "Tokenizer config")
+	if r.Status != report.StatusPass {
+		t.Fatalf("Tokenizer config = %s (%s), want PASS", r.Status, r.Notes)
+	}
+	if !strings.Contains(r.Notes, "mmproj-BF16.gguf") {
+		t.Errorf("expected skipped mmproj note, got: %s", r.Notes)
+	}
+}

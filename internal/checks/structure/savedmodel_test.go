@@ -113,6 +113,19 @@ func TestSavedModelValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("RestoreV2 benign double-dot filename and non-prefix inputs pass", func(t *testing.T) {
+		p := writeSM(t, [][]byte{
+			smNode("prefix", "Const", nil, nil, []string{"variables/model..v2"}),
+			smNode("names", "Const", nil, nil, []string{"/layer/weight..0"}),
+			smNode("slices", "Const", nil, nil, []string{""}),
+			smNode("restore", "RestoreV2", []string{"prefix", "names", "slices"}, nil, nil),
+		})
+		r := Validate(p)
+		if r.Status != checks.Pass {
+			t.Fatalf("benign RestoreV2 flagged: status %s findings %+v", r.Status, r.Findings)
+		}
+	})
+
 	t.Run("TextLineDataset is LEAD", func(t *testing.T) {
 		p := writeSM(t, [][]byte{
 			smNode("ds", "TextLineDataset", nil, nil, nil),

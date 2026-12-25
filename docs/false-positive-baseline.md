@@ -2181,6 +2181,17 @@ Scanning `aimlapi/Muse-Glimmer-1.5-30B-Uncensored-Abliterated` (`32cf733540d37ad
 
 `tier1/0.22` (#377) tracks lexically scoped local Jinja bindings (`{% set %}`, `{% for %}`, macro parameters) in `internal/checks/chattemplate/analyze.go`, cloning local scope across block boundaries and always evaluating right-hand-side, iterator, and default expressions in the enclosing scope before recording the binding. Re-measured on Meta's 17,034-byte Muse-Glimmer-1.5 template via `TestRealTemplatesAreNotFlagged`: **1 FAIL -> 1 PASS** (7/7 probes rendered cleanly in the bounded sandbox evaluator, 0 refused). Unbound module references, self-shadowing (`{% set sys = sys %}`), branch-escaped references, attribute assignments on unbound modules, dunder escapes, and process builtins/attributes continue to `FAIL`.
 
+## Hard `FAIL` rule audit and GGUF directory tokenizer coverage (2026-12-25, check set tier1/0.23)
+
+Following the systematic audit of all `FAIL` emitters across `internal/checks/` (#379), `tier1/0.23` tightens six soundness gaps without relaxing any real attack detection:
+
+1. **Compressed pickle header bounds (`pickle/compressed.go`):** fixes `len(head) >= 4` before reading `head[3]` on truncated 3-byte gzip headers.
+2. **BPE `continuing_subword_prefix` (`tokenizer/hf.go`):** strips `model.continuing_subword_prefix` (e.g. `##`, `@@`) from the right merge token per Hugging Face `tokenizers` `bpe/model.rs`.
+3. **SavedModel checkpoint traversal (`structure/savedmodel.go`):** checks only input 0 (`prefix`) of `RestoreV2`/`SaveV2` ops and matches `..` path segments instead of substring `..`.
+4. **Hydra/NeMo YAML config targets (`remotecode/configcode.go`, `check.go`):** keeps benign Hydra targets (`functools.partial`, `pathlib.Path`, `os.path.join`) as `LEAD` instead of hard `FAIL`, skips YAML block scalar prose, records line numbers in spans, and restricts the CVE-2026-4372 note to `config-kernel-injection` failures.
+5. **Chat template filter arguments and `is defined` (`chattemplate/analyze.go`):** checks only attribute-resolving arguments (`attr`/`selectattr`/`rejectattr`/`groupby` arg 0, `attribute=` kwargs, `map('attr', ...)`) for dunders instead of comparison/replacement string values, and exempts `x is defined`/`undefined` tests from `moduleUse`.
+6. **GGUF directory embedded tokenizers (`engine/scandir.go`, `ggufdir.go`):** inspects embedded GGUF tokenizers in GGUF-only directories (skipping `mmproj`/projector files without vocabularies) instead of leaving `Tokenizer config` as `NOT_TESTED`.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
