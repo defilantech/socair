@@ -7,6 +7,16 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.12](https://github.com/defilantech/socair/compare/v0.1.0-rc.11...v0.1.0-rc.12) (2026-12-23)
+
+
+### Features
+
+* **airlock:** serve the clean store over OCI distribution and Referrers API ([#365](https://github.com/defilantech/socair/issues/365)) ([5458e21](https://github.com/defilantech/socair/commit/5458e2184866077754d1fa247ba6dbc882c88501))
+* **attest:** optional private and public keyless Sigstore signing modes ([#366](https://github.com/defilantech/socair/issues/366)) ([25b3c89](https://github.com/defilantech/socair/commit/25b3c89f510550f31d653d039e28c8562084c1d3))
+* **tensors:** feed-carried lineage fingerprints, provenance claim checks, and merge decomposition ([#362](https://github.com/defilantech/socair/issues/362)) ([5ef3f2c](https://github.com/defilantech/socair/commit/5ef3f2ce44127566fa717c35af26aed111881b0d))
+* **windows:** add windows/amd64 support, Windows ACL key checks, and release targets ([#363](https://github.com/defilantech/socair/issues/363)) ([2f33ffb](https://github.com/defilantech/socair/commit/2f33ffb1ad402b41da0d5c720d41388f80cb5320))
+
 ## [0.1.0-rc.11](https://github.com/defilantech/socair/compare/v0.1.0-rc.10...v0.1.0-rc.11) (2026-12-23)
 
 
