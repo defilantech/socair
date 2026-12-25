@@ -648,7 +648,80 @@ func isPayloadLikeASCII(w []byte, minDistinct int) bool {
 	if hasDominantLane(w, 2, 0.85) || hasDominantLane(w, 4, 0.90) {
 		return false
 	}
-	return true
+	return matchesPayloadAlphabet(w, ent)
+}
+
+// matchesPayloadAlphabet requires a printable ASCII window to resemble an
+// actual payload encoding (hex, base64/base64url, or cleartext prose/code)
+// rather than raw Gaussian BF16 mantissa bytes extracted into u16-low-byte
+// (e.g. 570 consecutive LayerNorm weights around ~10.0 whose low bytes fall
+// mostly in 'G'..'Z' and '[\]^_`' with zero whitespace and zero digits).
+func matchesPayloadAlphabet(w []byte, ent float64) bool {
+	n := len(w)
+	var ws, lower, upper, digit, hexOK, b64OK, syntax int
+	for _, c := range w {
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			ws++
+			hexOK++
+			b64OK++
+		case c >= 'a' && c <= 'z':
+			lower++
+			b64OK++
+			if c <= 'f' {
+				hexOK++
+			}
+		case c >= 'A' && c <= 'Z':
+			upper++
+			b64OK++
+			if c <= 'F' {
+				hexOK++
+			}
+		case c >= '0' && c <= '9':
+			digit++
+			hexOK++
+			b64OK++
+		case c == '+' || c == '/' || c == '=' || c == '_' || c == '-':
+			b64OK++
+			if c == '/' || c == '=' {
+				syntax++
+			}
+		case c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' ||
+			c == ':' || c == ';' || c == '.' || c == ',' || c == '"' || c == '\'' ||
+			c == '<' || c == '>':
+			syntax++
+		}
+	}
+	// 1. Pure hex payload (e.g. hex-encoded shellcode or binary).
+	if hexOK == n && ent >= 3.2 {
+		return true
+	}
+	// 2. Pure Base64 / Base64url payload with mixed character classes.
+	if b64OK == n && ent >= 4.0 {
+		classes := 0
+		if upper > 0 {
+			classes++
+		}
+		if lower > 0 {
+			classes++
+		}
+		if digit > 0 {
+			classes++
+		}
+		maxClass := max(upper, max(lower, digit))
+		if classes >= 2 && maxClass*100 <= n*85 {
+			return true
+		}
+	}
+	// 3. Cleartext prose, shell/Python/JS script, JSON, or URL list:
+	// either >= 2% whitespace or minified code (>= 20% lowercase + >= 4% syntax).
+	if ws*50 >= n {
+		return true
+	}
+	if lower*5 >= n && syntax*25 >= n {
+		return true
+	}
+	return false
 }
 
 // hasDominantLane reports whether any phase k in [0, stride) has its top-2
