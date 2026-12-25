@@ -7,6 +7,13 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.14](https://github.com/defilantech/socair/compare/v0.1.0-rc.13...v0.1.0-rc.14) (2026-12-25)
+
+
+### Fixes
+
+* **inventory:** reduce weight-printable-run false positives on BF16 and F8_E8M0 tensors ([#372](https://github.com/defilantech/socair/issues/372)) ([956d28e](https://github.com/defilantech/socair/commit/956d28eb389e09b23caa80f62be21f438f5828e9))
+
 ## [0.1.0-rc.13](https://github.com/defilantech/socair/compare/v0.1.0-rc.12...v0.1.0-rc.13) (2026-12-25)
 
 
