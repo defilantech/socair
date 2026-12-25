@@ -2175,6 +2175,12 @@ Scanning `Qwen/Qwen3-0.6B` (`c1899de289a04d12100db370d81485cdf75e47ca`, 1.52 GB)
 
 `tier1/0.21` (#374) adds `matchesPayloadAlphabet` requiring a 512-byte printable window to match pure hex (`ent >= 3.2`), mixed-class Base64/Base64url (`ent >= 4.0`, >= 2 character classes, max class <= 85%), or cleartext prose/code (`>= 2%` whitespace, or `>= 20%` lowercase with `>= 4%` syntax characters). Re-measured live on `Qwen/Qwen3-0.6B` (`model.safetensors`, 1.50 GB): **1 LEAD -> 0 payload indicators** (6/6 `PASS`, `authorized` with provenance). Base64 payloads hidden in `u16-low-byte`, minified zero-space scripts, hex payloads, and all `weight-embedded-payload` hard `FAIL` cases remain caught.
 
+## Chat-template local variable shadowing calibration (2026-12-25, check set tier1/0.22)
+
+Scanning `aimlapi/Muse-Glimmer-1.5-30B-Uncensored-Abliterated` (`32cf733540d37ad32d046345303b7131437783b9`, Meta's official 17,034-byte Muse-Glimmer-1.5 chat template) on `tier1/0.21` triggered a hard `FAIL` (`process-execution`, `span="sys"`, `detail=template references the Python module sys`). The template binds a local Jinja namespace variable named `sys` for system prompt assembly (`{%- set sys = namespace(parts=[...]) -%}` followed by `{%- set sys.parts = sys.parts + [...] -%}`).
+
+`tier1/0.22` (#377) tracks lexically scoped local Jinja bindings (`{% set %}`, `{% for %}`, macro parameters) in `internal/checks/chattemplate/analyze.go`, cloning local scope across block boundaries and always evaluating right-hand-side, iterator, and default expressions in the enclosing scope before recording the binding. Re-measured on Meta's 17,034-byte Muse-Glimmer-1.5 template via `TestRealTemplatesAreNotFlagged`: **1 FAIL -> 1 PASS** (7/7 probes rendered cleanly in the bounded sandbox evaluator, 0 refused). Unbound module references, self-shadowing (`{% set sys = sys %}`), branch-escaped references, attribute assignments on unbound modules, dunder escapes, and process builtins/attributes continue to `FAIL`.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
