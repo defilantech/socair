@@ -2169,6 +2169,12 @@ Scanning all 48 safetensors shards (475.25 GiB / 510,296,712,944 bytes) of a rea
 - `model-00003-of-00048.safetensors` (7,415,203,288 tensor bytes, 2,342 tensors including 1,160 `F8_E8M0` scale tensors, `BF16`, `F32`, `F8_E4M3`, `I8`): **4 LEADs -> 0 payload indicators**.
 - All unit and benchmark tests pass, including cleartext script/reverse-shell payloads embedded directly inside `F8_E8M0` scale runs, hex payloads, and every `weight-embedded-payload` (`ELF`, `PE`, `Mach-O`, `ZIP`, `gzip`, `shebang`) hard `FAIL` case across raw, low-order byte lanes, and bit-planes 0-2.
 
+## Weight-byte `u16-low-byte` BF16 LayerNorm mantissa calibration (2026-12-25, check set tier1/0.21)
+
+Scanning `Qwen/Qwen3-0.6B` (`c1899de289a04d12100db370d81485cdf75e47ca`, 1.52 GB) on `tier1/0.20` eliminated 2 of 3 `weight-printable-run` leads (`raw` and `u32-low-2bytes`) and left 1 `LEAD` in `u16-low-byte` on `model.layers.27.input_layernorm.weight` (`BF16`, shape `[1024]`, values clustered around `~10.0`: high byte `0x41` `'A'`, 570 consecutive low mantissa bytes in `'G'..'Z'` plus `'[\]^_\`'` with 0 whitespace and 0 digits). Because `u16-low-byte` strips out the high byte, stride-2 dominance alone cannot see the constant exponent.
+
+`tier1/0.21` (#374) adds `matchesPayloadAlphabet` requiring a 512-byte printable window to match pure hex (`ent >= 3.2`), mixed-class Base64/Base64url (`ent >= 4.0`, >= 2 character classes, max class <= 85%), or cleartext prose/code (`>= 2%` whitespace, or `>= 20%` lowercase with `>= 4%` syntax characters). Re-measured live on `Qwen/Qwen3-0.6B` (`model.safetensors`, 1.50 GB): **1 LEAD -> 0 payload indicators** (6/6 `PASS`, `authorized` with provenance). Base64 payloads hidden in `u16-low-byte`, minified zero-space scripts, hex payloads, and all `weight-embedded-payload` hard `FAIL` cases remain caught.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
