@@ -7,6 +7,13 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.13](https://github.com/defilantech/socair/compare/v0.1.0-rc.12...v0.1.0-rc.13) (2026-12-25)
+
+
+### Features
+
+* **checks:** fail disguised pickles in directory scans and flag SSRF URLs in configs ([#369](https://github.com/defilantech/socair/issues/369)) ([5bbde1a](https://github.com/defilantech/socair/commit/5bbde1a8678f9ef0c812615dc3fb01318d18dd6e))
+
 ## [0.1.0-rc.12](https://github.com/defilantech/socair/compare/v0.1.0-rc.11...v0.1.0-rc.12) (2026-12-23)
 
 
