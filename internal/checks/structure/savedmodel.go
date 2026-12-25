@@ -115,8 +115,10 @@ func validateSavedModel(r checks.Result, path string) checks.Result {
 				Detail:  "PrintV2 writes directly to a host file path",
 			})
 		case savedModelCheckpointOps[nd.Op]:
-			for _, in := range nd.Inputs {
-				baseIn := strings.TrimPrefix(in, "^")
+			// Input 0 of Restore/Save ops is the checkpoint filename/prefix;
+			// later inputs are tensor names, shape_and_slices, or tensors.
+			if len(nd.Inputs) > 0 {
+				baseIn := strings.TrimPrefix(nd.Inputs[0], "^")
 				if i := strings.IndexByte(baseIn, ':'); i >= 0 {
 					baseIn = baseIn[:i]
 				}
@@ -172,11 +174,20 @@ func unsafeSavedModelPath(p string) bool {
 	if p == "" {
 		return false
 	}
-	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || strings.Contains(p, "..") {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || hasParentSegment(p) {
 		return true
 	}
 	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
 		return true
+	}
+	return false
+}
+
+func hasParentSegment(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
 	}
 	return false
 }

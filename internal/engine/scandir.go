@@ -189,7 +189,7 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 			if ext == ".gguf" {
 				m, err := gguf.ReadHeader(at(f))
 				ggufHeads = append(ggufHeads, ggufHeader{path: f.Path, m: m, err: err})
-				unparsed = append(unparsed, f.Path+": GGUF metadata checks (tokenizer, quant) run when the file is scanned on its own")
+				unparsed = append(unparsed, f.Path+": GGUF quant check runs when the file is scanned on its own")
 			}
 		case preview && (ext == ".onnx" || kerasExt[ext]):
 			structParts = append(structParts, checks.Part{File: f.Path, Result: headersOnly("", "", "an "+strings.TrimPrefix(ext, ".")+" file is read whole")})
@@ -331,6 +331,12 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 		results = append(results, tmplRow)
 	}
 	triggers = append(triggers, tokenizerTriggers(t2, tokRow, templates, refs.templateOptions(chattemplate.TokensFromHF(tok.Special, tok.AddedTexts())), len(triggers))...)
+	if tokRow.Status == checks.NotTested && tokRow.Notes == "no tokenizer file in the directory" && len(ggufHeads) > 0 {
+		if gTokParts, gTokNote := ggufTokenizerParts(ggufHeads, refs); len(gTokParts) > 0 {
+			tokRow = checks.Merge(tokRow.Name, tokRow.LooksFor, gTokParts)
+			tokRow.Notes = joinNote(tokRow.Notes, gTokNote)
+		}
+	}
 	results = append(results, tokRow, remotecode.Inspect(root, files))
 	if len(pickleParts) > 0 {
 		results = append(results, checks.Merge(pickleParts[0].Result.Name, pickleParts[0].Result.LooksFor, pickleParts))

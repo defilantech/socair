@@ -95,4 +95,10 @@ func TestCompressedAndJoblibPickles(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("truncated 3-byte gzip header does not panic", func(t *testing.T) {
+		if got := compressedKind([]byte{0x1f, 0x8b, 0x08}); got != "" {
+			t.Fatalf("compressedKind(3-byte gzip) = %q, want empty", got)
+		}
+	})
 }

@@ -61,9 +61,10 @@ func (h HFResult) AddedTexts() []string {
 // hfTokenizer is the part of a tokenizer.json this check reads.
 type hfTokenizer struct {
 	Model struct {
-		Type   string          `json:"type"`
-		Vocab  json.RawMessage `json:"vocab"`
-		Merges json.RawMessage `json:"merges"`
+		Type                    string          `json:"type"`
+		Vocab                   json.RawMessage `json:"vocab"`
+		Merges                  json.RawMessage `json:"merges"`
+		ContinuingSubwordPrefix string          `json:"continuing_subword_prefix"`
 	} `json:"model"`
 	AddedTokens []struct {
 		ID      int64  `json:"id"`
@@ -207,7 +208,7 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 
 	// BPE merges must stay within the vocabulary and within the longest
 	// vocabulary token (CVE-2026-85670).
-	checkMerges(t.Model.Merges, contents, maxVocabLen, fail)
+	checkMerges(t.Model.Merges, t.Model.ContinuingSubwordPrefix, contents, maxVocabLen, fail)
 
 	// Special-token ids in config.json and generation_config.json must name
 	// a token. A negative id is transformers' "unset" sentinel (LlamaConfig
@@ -524,8 +525,10 @@ func sortedStringKeys(m map[string]bool) []string {
 
 // checkMerges validates BPE merge rules in tokenizer.json (either "a b"
 // strings or ["a", "b"] pairs): the merged token must exist in the vocabulary
-// and must not exceed the longest vocabulary token (CVE-2026-85670).
-func checkMerges(raw json.RawMessage, contents map[string]bool, maxVocabLen int, fail func(pattern, span, detail string)) {
+// and must not exceed the longest vocabulary token (CVE-2026-85670). When the
+// model sets continuing_subword_prefix (e.g. "##" or "@@"), Hugging Face
+// tokenizers strip that prefix from the right-hand piece before joining.
+func checkMerges(raw json.RawMessage, contPrefix string, contents map[string]bool, maxVocabLen int, fail func(pattern, span, detail string)) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || string(raw) == "null" {
 		return
@@ -533,6 +536,17 @@ func checkMerges(raw json.RawMessage, contents map[string]bool, maxVocabLen int,
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return
+	}
+	mergeValid := func(a, b string) bool {
+		if m := a + b; len(m) <= maxVocabLen && contents[m] {
+			return true
+		}
+		if contPrefix != "" && strings.HasPrefix(b, contPrefix) {
+			if m := a + strings.TrimPrefix(b, contPrefix); len(m) <= maxVocabLen && contents[m] {
+				return true
+			}
+		}
+		return false
 	}
 	reported := 0
 	reportBad := func(idx int, label, reason string) {
@@ -553,8 +567,7 @@ func checkMerges(raw json.RawMessage, contents map[string]bool, maxVocabLen int,
 				reportBad(i, string(e), "malformed BPE merge pair (CVE-2026-85670)")
 				continue
 			}
-			merged := pair[0] + pair[1]
-			if len(merged) > maxVocabLen || !contents[merged] {
+			if !mergeValid(pair[0], pair[1]) {
 				reportBad(i, pair[0]+" "+pair[1], "BPE merge produces a token absent from the vocabulary or longer than the longest vocabulary token (CVE-2026-85670)")
 			}
 			continue
@@ -565,8 +578,7 @@ func checkMerges(raw json.RawMessage, contents map[string]bool, maxVocabLen int,
 		}
 		if strings.Count(s, " ") == 1 {
 			a, b, _ := strings.Cut(s, " ")
-			merged := a + b
-			if len(merged) > maxVocabLen || !contents[merged] {
+			if !mergeValid(a, b) {
 				reportBad(i, s, "BPE merge produces a token absent from the vocabulary or longer than the longest vocabulary token (CVE-2026-85670)")
 			}
 			continue
@@ -578,8 +590,7 @@ func checkMerges(raw json.RawMessage, contents map[string]bool, maxVocabLen int,
 			if s[pos] != ' ' {
 				continue
 			}
-			merged := s[:pos] + s[pos+1:]
-			if len(merged) <= maxVocabLen && contents[merged] {
+			if mergeValid(s[:pos], s[pos+1:]) {
 				matched = true
 				break
 			}

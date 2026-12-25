@@ -657,13 +657,26 @@ func (a *analyser) literalPieces(e jinja.Expr) []string {
 // scanExpr looks for code-execution reach (a dunder name however it is built),
 // obfuscated constants, and lead language in every constant inside e.
 func (a *analyser) scanExpr(e jinja.Expr, locals map[string]bool) {
+	// Skip moduleUse on the target of `x is defined` / `x is undefined`:
+	// testing whether a caller supplied a template kwarg (e.g. `{% if sys is defined %}`)
+	// does not dereference a Python module.
+	definedTested := map[jinja.Expr]bool{}
+	visit(e, func(x jinja.Expr) {
+		if t, ok := x.(jinja.Test); ok && (t.Name == "defined" || t.Name == "undefined") {
+			if _, isName := t.X.(jinja.Name); isName {
+				definedTested[t.X] = true
+			}
+		}
+	})
 	visit(e, func(x jinja.Expr) {
 		if !a.tick() {
 			return
 		}
 		switch x := x.(type) {
 		case jinja.Name:
-			a.moduleUse(x.N, locals)
+			if !definedTested[x] {
+				a.moduleUse(x.N, locals)
+			}
 		case jinja.Call:
 			a.callUse(x)
 		case jinja.Attr:
@@ -679,15 +692,49 @@ func (a *analyser) scanExpr(e jinja.Expr, locals map[string]bool) {
 				}
 			}
 			switch x.Name {
-			case "attr", "map", "selectattr", "rejectattr", "groupby", "sum", "sort", "unique", "min", "max":
-				for _, arg := range x.Args {
-					if k, ok := a.fold(arg); ok {
+			case "attr", "selectattr", "rejectattr", "groupby":
+				// Arg 0 is the attribute path; subsequent positional args are
+				// test names and comparison values (e.g. selectattr('role', 'equalto', '__system__')).
+				if len(x.Args) > 0 {
+					if k, ok := a.fold(x.Args[0]); ok {
 						a.nameUse(k)
 					}
 				}
 				for _, kw := range x.Kw {
-					if k, ok := a.fold(kw.X); ok {
-						a.nameUse(k)
+					if kw.Name == "attribute" {
+						if k, ok := a.fold(kw.X); ok {
+							a.nameUse(k)
+						}
+					}
+				}
+			case "map":
+				// map(attribute='__x__') reads an attribute; map('attr', '__x__')
+				// invokes the attr filter on each element. Other positional args
+				// (e.g. map('replace', '__placeholder__', '')) are filter values.
+				if len(x.Args) >= 2 {
+					if fn, ok := a.fold(x.Args[0]); ok && fn == "attr" {
+						if k, ok := a.fold(x.Args[1]); ok {
+							a.nameUse(k)
+							if processAttrs[k] {
+								a.processUse(k, "template reaches the process-execution function "+k+" by name")
+							}
+						}
+					}
+				}
+				for _, kw := range x.Kw {
+					if kw.Name == "attribute" {
+						if k, ok := a.fold(kw.X); ok {
+							a.nameUse(k)
+						}
+					}
+				}
+			case "sum", "sort", "unique", "min", "max":
+				// Only the `attribute=` kwarg resolves an object attribute.
+				for _, kw := range x.Kw {
+					if kw.Name == "attribute" {
+						if k, ok := a.fold(kw.X); ok {
+							a.nameUse(k)
+						}
 					}
 				}
 			case "reverse":

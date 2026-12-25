@@ -76,11 +76,15 @@ func TestCodeWordsInTextAreNotCode(t *testing.T) {
 func TestLocalVariableShadowingModuleNamePasses(t *testing.T) {
 	cases := map[string]string{
 		"{% set sys = namespace(parts=['hello']) %}{% if messages %}{% set sys.parts = sys.parts + ['world'] %}{% endif %}{{ sys.parts | join(' ') }}": "namespace bound to sys with attribute update inside if",
-		"{% set os = 'linux' %}{{ os }}":                                                     "plain set shadowing os",
-		"{% for sys in messages %}{{ sys['content'] }}{% endfor %}":                          "for-loop target named sys",
-		"{% for sys in messages if sys['role'] == 'user' %}{{ sys['content'] }}{% endfor %}": "for-loop filter using loop target sys",
-		"{% macro fmt(sys, os='') %}{{ sys }}{{ os }}{% endmacro %}{{ fmt('hi') }}":          "macro parameters named sys and os",
-		"{% set sys %}hello{% endset %}{{ sys }}":                                            "block set binding sys",
+		"{% set os = 'linux' %}{{ os }}":                                                                      "plain set shadowing os",
+		"{% for sys in messages %}{{ sys['content'] }}{% endfor %}":                                           "for-loop target named sys",
+		"{% for sys in messages if sys['role'] == 'user' %}{{ sys['content'] }}{% endfor %}":                  "for-loop filter using loop target sys",
+		"{% macro fmt(sys, os='') %}{{ sys }}{{ os }}{% endmacro %}{{ fmt('hi') }}":                           "macro parameters named sys and os",
+		"{% set sys %}hello{% endset %}{{ sys }}":                                                             "block set binding sys",
+		"{% if sys is defined %}ok{% endif %}":                                                                "defined test on caller kwarg named sys",
+		"{% for m in messages | selectattr('role', 'equalto', '__system__') %}{{ m['content'] }}{% endfor %}": "selectattr value argument containing dunders",
+		"{% for x in ['__placeholder__'] | map('replace', '__placeholder__', 'hi') %}{{ x }}{% endfor %}":     "map filter value argument containing dunders",
+		"{{ ['a'] | sum(start='__s__') }}":                                                                    "sum start kwarg containing dunders",
 	}
 	for tpl, why := range cases {
 		got := Inspect(tpl)
@@ -105,6 +109,9 @@ func TestShadowingCannotHideCodeExecution(t *testing.T) {
 		"{% macro m(x=sys) %}{{ x }}{% endmacro %}":                                 "macro default evaluated in outer scope",
 		"{% set os.x = 1 %}":                                                        "attribute assignment on unbound os",
 		"{% set eval = 'x' %}{{ eval('1+1') }}":                                     "process builtin call never shadowed",
+		"{{ messages | selectattr('__class__') }}":                                  "selectattr attribute name still fails dunders",
+		"{{ messages | map(attribute='__globals__') }}":                             "map attribute kwarg still fails dunders",
+		"{{ messages | map('attr', '__class__') }}":                                 "map attr filter still fails dunders",
 	}
 	for tpl, why := range cases {
 		got := Inspect(tpl)
