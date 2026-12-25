@@ -1,0 +1,84 @@
+name: hf-canary
+
+# Nightly Top-500 Hugging Face metadata, chat-template, tokenizer, and config
+# canary (#378). Catches real-world false positives across mainstream model
+# releases without downloading weight blobs.
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Number of public Hugging Face repos to scan"
+        default: "500"
+        required: false
+  pull_request:
+    paths:
+      - "tools/hf-canary/**"
+      - ".github/workflows/hf-canary.yml"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary-tests:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: unit tests for tools/hf-canary
+        working-directory: tools/hf-canary
+        run: python3 -m unittest discover -s tests -t . -v
+
+  ecosystem-canary:
+    needs: canary-tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      GOFLAGS: -mod=vendor
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      - name: build socair (air-gap vendor build)
+        run: go build -o "$RUNNER_TEMP/socair" ./cmd/socair
+      - name: run Hugging Face metadata canary
+        id: canary
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_CANARY_TOKEN }}
+        run: |
+          LIMIT="${{ inputs.limit || '500' }}"
+          python3 tools/hf-canary/canary.py \
+            --socair "$RUNNER_TEMP/socair" \
+            --limit "$LIMIT" \
+            --workers 8 \
+            --fail-on-official-fail \
+            --out-json "$RUNNER_TEMP/canary-report.json" \
+            --out-md "$RUNNER_TEMP/canary-summary.md"
+      - name: publish step summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/canary-summary.md" ]; then
+            cat "$RUNNER_TEMP/canary-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: upload canary report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: hf-canary-report
+          path: |
+            ${{ runner.temp }}/canary-report.json
+            ${{ runner.temp }}/canary-summary.md
+          retention-days: 30
+      - name: fail job if official-org FAIL occurred
+        if: steps.canary.outcome == 'failure'
+        run: |
+          echo "Official-org hard FAIL detected in Hugging Face canary. Inspect canary-summary.md and canary-report.json."
+          exit 1
