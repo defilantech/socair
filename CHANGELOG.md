@@ -7,6 +7,18 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.18](https://github.com/defilantech/socair/compare/v0.1.0-rc.17...v0.1.0-rc.18) (2026-12-26)
+
+
+### Features
+
+* **tier2:** add in-cluster hostile sandbox manifests and egress falsification ([#391](https://github.com/defilantech/socair/issues/391)) ([c104ef4](https://github.com/defilantech/socair/commit/c104ef4eb5a1fc89a5f90c7684e2e82a1a2ea5b9))
+
+
+### Fixes
+
+* **chattemplate:** support Jinja *args and **kwargs argument unpacking ([#390](https://github.com/defilantech/socair/issues/390)) ([3ca5684](https://github.com/defilantech/socair/commit/3ca568437c3e18a5a64e15d8dbfc4ca3aa04f676))
+
 ## [0.1.0-rc.17](https://github.com/defilantech/socair/compare/v0.1.0-rc.16...v0.1.0-rc.17) (2026-12-25)
 
 

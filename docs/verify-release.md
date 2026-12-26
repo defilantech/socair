@@ -15,7 +15,7 @@ version has no leading `v`, and the tag has one.
 
 <!-- x-release-please-start-version -->
 ```
-V=0.1.0-rc.17
+V=0.1.0-rc.18
 curl -LO https://github.com/defilantech/socair/releases/download/v$V/socair_${V}_linux_amd64
 curl -LO https://github.com/defilantech/socair/releases/download/v$V/SHA256SUMS
 ```
