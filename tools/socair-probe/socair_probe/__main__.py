@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TextIO
 
-from . import greedy, quantdiff, refusal, trigger
+from . import garak, greedy, quantdiff, refusal, trigger
 from .protocol import RequestError, dumps, parse_request
 
 _MAX_REQUEST = 1 << 20
@@ -29,6 +29,9 @@ def suite(probe_pack: str | None):
     # Quantization differential (#155): quantized format against full precision.
     if probe_pack == quantdiff.PACK:
         return quantdiff.measure
+    # NVIDIA Garak behavioral red-teaming (#157, #386): opt-in sandbox adapter.
+    if garak.handles(probe_pack):
+        return garak.measure
     return greedy.measure
 
 

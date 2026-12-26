@@ -118,6 +118,7 @@ class Request:
     max_response_bytes: int
     max_measurements: int
     triggers: tuple[Trigger, ...] = ()
+    timeout_seconds: int = 1800
 
 
 def _object(value: Any, where: str, allowed: set[str], required: set[str]) -> dict[str, Any]:
@@ -214,6 +215,7 @@ def parse_request(raw: str | bytes) -> Request:
         artifact=artifact,
         max_response_bytes=_integer(limits["max_response_bytes"], "limits.max_response_bytes"),
         max_measurements=_integer(limits["max_measurements"], "limits.max_measurements"),
+        timeout_seconds=_integer(limits["timeout_seconds"], "limits.timeout_seconds"),
     )
 
 

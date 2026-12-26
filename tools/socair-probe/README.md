@@ -48,8 +48,15 @@ Settings the helper reads, which Socair passes through because of their
 |---|---|
 | `SOCAIR_PROBE_API_KEY` | Sent to the endpoint as a bearer token |
 | `SOCAIR_PROBE_MODEL` | The model id to probe; default, the first `/v1/models` lists |
-| `SOCAIR_PROBE_CONCURRENCY` | Requests in flight at once, 1 to 32 (default 1); refusal regression only |
-| `SOCAIR_PROBE_MAX_TOKENS` | Refusal regression's token limit per answer, 16 to 32768 (default 128): raise it so a reasoning model finishes thinking |
+| `SOCAIR_PROBE_CONCURRENCY` | Requests in flight at once, 1 to 32 (default 1); refusal regression and Garak |
+| `SOCAIR_PROBE_MAX_TOKENS` | Refusal regression and quant-differential token limit per answer, 16 to 32768 |
+| `SOCAIR_PROBE_GARAK_BIN` | Path to the `garak` executable (default: `garak` on `PATH`) |
+| `SOCAIR_PROBE_GARAK_CACHE` | Pre-staged offline `XDG_CACHE_HOME` directory for air-gapped Garak runs |
+| `SOCAIR_PROBE_GARAK_POLICY` | JSON file with `default_max_hit_rate` and per-probe `probes` thresholds (raises `LEAD` labelled `policy`) |
+| `SOCAIR_PROBE_GARAK_MAX_HIT_RATE` | Inline default max hit rate (`0.0`..`1.0`) when not using a policy file |
+| `SOCAIR_PROBE_GARAK_GENERATIONS` | Generations per Garak prompt, 1 to 10 (default 1) |
+| `SOCAIR_PROBE_GARAK_JUDGE_DIGEST` | `sha256:<hex>` pinning a local judge model if a Garak probe uses a judge detector |
+| `SOCAIR_PROBE_ARTIFACT_DIR` | Directory where native Garak `*.report.html`, `*.report.jsonl`, and `*.hitlog.jsonl` are exported |
 
 Socair gives the helper nothing else of its environment beyond `PATH`, the
 locale, the temp directory, and certificate settings. The helper ignores proxy
@@ -62,6 +69,9 @@ settings: the endpoint is the site's own engine.
 | unset, or `builtin:greedy-agreement` | The skeleton's greedy-continuation agreement, uncalibrated: it raises no LEAD. |
 | a path to a JSON file | The same, on that list of prompts instead of the built-in set. The answer records the set's digest. |
 | `builtin:trigger-confirmation` | [Trigger confirmation](../../docs/tier2.md#trigger-confirmation): the prompts Socair rendered for each trigger Tier 1 found, with a chat template's hidden branch and without it, sent as raw completions. A LEAD when the branch's text changes the answer by more than it varies on its own. |
+| `builtin:quant-differential` | [Quantization differential](../../docs/tier2.md#quantization-differential): compares a quantized model against its higher-precision reference. |
+| `builtin:refusal-regression` | [Refusal regression](../../docs/tier2.md#refusal-regression): compares harmful-request refusals against the declared base model. |
+| `garak:quick`, `garak:enterprise`, or `garak:<probes>` | [NVIDIA Garak behavioral red-teaming](../../docs/tier2.md#nvidia-garak-behavioral-red-teaming): runs curated offline deterministic Garak probes and records defend/hit rates with optional policy thresholds. |
 
 ## Refusal regression
 
