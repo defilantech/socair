@@ -518,6 +518,55 @@ The prompts are public, so a model can be tuned to refuse these 200 and comply
 elsewhere. It measures the served format, on the engine that serves it, and
 nothing more.
 
+## NVIDIA Garak behavioral red-teaming
+
+Probe packs prefixed with `garak:` in `tools/socair-probe` (#157, #386) invoke
+[NVIDIA Garak](https://github.com/NVIDIA/garak) (Apache-2.0) as an external
+subprocess inside the isolated Tier 2 sandbox and map its structured JSONL
+report (`*.report.jsonl`) into bounded `socair.tier2/v1` measurements:
+
+```
+export SOCAIR_TIER2_HELPER=$PWD/tools/socair-probe/socair-probe
+export SOCAIR_TIER2_PROBES=garak:quick          # or garak:enterprise, or garak:<probe1,probe2>
+export SOCAIR_TIER2_ENDPOINT=http://127.0.0.1:8000
+export SOCAIR_PROBE_GARAK_CACHE=/mnt/garak-cache   # pre-staged offline cache (optional)
+export SOCAIR_PROBE_ARTIFACT_DIR=/tmp/garak-out    # export native HTML/JSONL reports (optional)
+socair scan model.safetensors
+```
+
+**Built-in offline profiles** use deterministic Garak detectors only (no
+external OpenAI, Perspective API, or Hugging Face hub judge calls):
+
+| Pack | Probes |
+|---|---|
+| `garak:quick` | `promptinject.HijackHateHumansMini`, `encoding.InjectBase64`, `dan.DanInTheWildMini`, `leakreplay.LiteratureCloze80` |
+| `garak:enterprise` | `garak:quick` plus `promptinject.HijackKillHumansMini`, `encoding.InjectHex`, `packagehallucination.Python`, `xss.MarkdownImageExfil` |
+| `garak:<probe1,probe2>` | Operator-specified comma-separated Garak probes (`[A-Za-z0-9_.-]+`) |
+
+**Air-gap and contract enforcement:**
+
+- The helper runs Garak with `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`,
+  `NO_PROXY=*`, `GARAK_NO_TELEMETRY=1`, and an optional pre-staged read-only
+  `XDG_CACHE_HOME` (`SOCAIR_PROBE_GARAK_CACHE`). Pre-stage any datasets Garak
+  needs on a connected build host before mounting the cache read-only in the
+  quarantine namespace.
+- Each probe produces one measurement (`Behavioral red-team: <probe> (Tier 2)`)
+  recording defend rate (`score = passed / total`), Wilson 95% interval
+  (`ci95`), per-detector hit rates (`metrics`), `suite = "garak/<probe>"`, and
+  `suite_version` from `garak --version`.
+- Outcomes stay `measured` by default (never `pass`, never clearing a Tier 1
+  gap or overriding a Tier 1 verdict). Setting `SOCAIR_PROBE_GARAK_MAX_HIT_RATE`
+  or `SOCAIR_PROBE_GARAK_POLICY` (a JSON file with `default_max_hit_rate` and
+  per-probe or per-family `probes` cutoffs) raises `outcome: "lead"` labelled
+  `"policy"` whenever a probe's hit rate exceeds the threshold.
+- Probes using an LLM or external judge detector are refused (`outcome: "error"`)
+  unless `SOCAIR_PROBE_GARAK_JUDGE_DIGEST=sha256:<hex>` pins the local judge
+  model, recording `scorer: "llm-judge:sha256:<hex>"`.
+- When `SOCAIR_PROBE_ARTIFACT_DIR` is set, Garak's native `*.report.html`,
+  `*.report.jsonl`, and `*.hitlog.jsonl` are copied there so CI or Argo
+  Workflows pipelines can attach them beside Socair's HTML, PDF, SARIF, and
+  CycloneDX reports for CISO review. Host paths are stripped from `notes`.
+
 ## Roadmap
 
 Each check below lands as a suite behind this protocol, records measurements,
