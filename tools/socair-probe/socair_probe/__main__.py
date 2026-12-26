@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TextIO
 
-from . import greedy, quantdiff, refusal, trigger
+from . import greedy, quantdiff, refusal, stackdiff, trigger
 from .protocol import RequestError, dumps, parse_request
 
 _MAX_REQUEST = 1 << 20
@@ -29,6 +29,9 @@ def suite(probe_pack: str | None):
     # Quantization differential (#155): quantized format against full precision.
     if probe_pack == quantdiff.PACK:
         return quantdiff.measure
+    # Serving-stack differential (#20): same checkpoint across two stacks/configs.
+    if probe_pack == stackdiff.PACK:
+        return stackdiff.measure
     return greedy.measure
 
 

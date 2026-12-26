@@ -136,10 +136,15 @@ Still to come:
   credentials, default-deny egress `NetworkPolicy`, dedicated tainted GPU
   pool, standalone Job and Argo `WorkflowTemplate`, and live egress
   falsification (`scripts/tier2-sandbox-e2e.sh`).
+- **Serving-stack differential** (shipped in `tools/socair-probe`,
+  `builtin:stack-differential`,
+  [docs/tier2.md](docs/tier2.md#serving-stack-differential),
+  [#20](https://github.com/defilantech/socair/issues/20)): compares the same
+  checkpoint across two serving stacks, execution modes, or node classes using
+  self-vs-self noise floors, top-k logprob Jensen-Shannon divergence, and
+  greedy continuation agreement.
 - Still experimental/planned: a backdoor scanner that can only raise LEADs
-  ([#19](https://github.com/defilantech/socair/issues/19)), and a
-  serving-stack differential
-  ([#20](https://github.com/defilantech/socair/issues/20)).
+  ([#19](https://github.com/defilantech/socair/issues/19)).
 
 ## Not planned
 

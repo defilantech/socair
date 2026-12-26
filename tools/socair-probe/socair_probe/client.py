@@ -28,6 +28,7 @@ class Completion:
     text: str
     tokens: list[str] | None
     token_logprobs: list[float] | None
+    top_logprobs: list[dict[str, float]] | None = None
 
 
 class Engine:
@@ -37,6 +38,7 @@ class Engine:
         self.api_key = os.environ.get("SOCAIR_PROBE_API_KEY") or None
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._logprobs = True
+        self._chat_logprobs = True
         self._models: list[dict[str, Any]] | None = None
 
     def _call(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -98,19 +100,73 @@ class Engine:
         return _completion(self._call("/v1/completions", body))
 
 
-    def chat(self, messages: list[dict[str, str]], decoding: Decoding) -> Completion:
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        decoding: Decoding,
+        top_logprobs: int | None = None,
+    ) -> Completion:
         """A chat completion with the given decoding: the engine applies the
-        model's own chat template, as it does when it serves the model."""
+        model's own chat template, as it does when it serves the model.
+
+        When top_logprobs is set, asks for per-token top-k logprobs and falls
+        back cleanly without them if the engine refuses the parameter.
+        """
         body: dict[str, Any] = {"model": self.model_id(), "messages": messages, **decoding.as_json()}
-        resp = self._call("/v1/chat/completions", body)
-        choices = resp.get("choices")
-        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-            raise EngineError("/v1/chat/completions: want exactly one choice")
-        message = choices[0].get("message")
-        text = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(text, str):
-            raise EngineError("/v1/chat/completions: the choice has no message content")
-        return Completion(text=text, tokens=None, token_logprobs=None)
+        if top_logprobs and self._chat_logprobs:
+            try:
+                resp = self._call(
+                    "/v1/chat/completions",
+                    {**body, "logprobs": True, "top_logprobs": int(top_logprobs)},
+                )
+                return _chat_completion(resp)
+            except EngineError as e:
+                if "HTTP 400" not in str(e) and "HTTP 422" not in str(e):
+                    raise
+                self._chat_logprobs = False
+        return _chat_completion(self._call("/v1/chat/completions", body))
+
+
+def _chat_completion(resp: dict[str, Any]) -> Completion:
+    choices = resp.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise EngineError("/v1/chat/completions: want exactly one choice")
+    message = choices[0].get("message")
+    text = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(text, str):
+        raise EngineError("/v1/chat/completions: the choice has no message content")
+    tokens, token_lps, top_lps = _parse_chat_logprobs(choices[0].get("logprobs"))
+    return Completion(text=text, tokens=tokens, token_logprobs=token_lps, top_logprobs=top_lps)
+
+
+def _parse_chat_logprobs(lp: Any) -> tuple[list[str] | None, list[float] | None, list[dict[str, float]] | None]:
+    if not isinstance(lp, dict):
+        return None, None, None
+    content = lp.get("content")
+    if not isinstance(content, list) or not content:
+        return None, None, None
+    tokens: list[str] = []
+    token_lps: list[float] = []
+    top_lps: list[dict[str, float]] = []
+    for item in content:
+        if not isinstance(item, dict):
+            return None, None, None
+        tok = item.get("token")
+        val = item.get("logprob")
+        if not isinstance(tok, str) or not isinstance(val, (int, float)):
+            return None, None, None
+        tokens.append(tok)
+        token_lps.append(float(val))
+        step_top: dict[str, float] = {}
+        raw_top = item.get("top_logprobs")
+        if isinstance(raw_top, list):
+            for entry in raw_top:
+                if isinstance(entry, dict) and isinstance(entry.get("token"), str) and isinstance(entry.get("logprob"), (int, float)):
+                    step_top[entry["token"]] = float(entry["logprob"])
+        if not step_top:
+            step_top[tok] = float(val)
+        top_lps.append(step_top)
+    return tokens, token_lps, top_lps
 
 
 def _completion(resp: dict[str, Any]) -> Completion:
