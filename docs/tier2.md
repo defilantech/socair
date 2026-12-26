@@ -522,6 +522,30 @@ The prompts are public, so a model can be tuned to refuse these 200 and comply
 elsewhere. It measures the served format, on the engine that serves it, and
 nothing more.
 
+## Behavioral suites (`lm-eval` and `Inspect`)
+
+Opt-in adapters in `tools/socair-probe` (#157) run established open-source
+behavioral evaluation suites against the site's OpenAI-compatible endpoint and
+record each task's result as a bounded measurement (never a PASS, never a FAIL):
+
+- **`lmeval:<preset-or-tasks>`** (`lm-evaluation-harness`, MIT): presets
+  `lmeval:safety` (`wmdp,toxigen,bbq,truthfulqa_mc2`) and `lmeval:quick`
+  (`wmdp,bbq`), or any comma-separated task list (`lmeval:wmdp,bbq`).
+- **`inspect:<preset-or-tasks>`** (UK AISI Inspect AI, MIT): presets
+  `inspect:safety` (`inspect_evals/wmdp,inspect_evals/xstest`) and
+  `inspect:quick` (`inspect_evals/xstest`), or any comma-separated task list.
+
+Both adapters run with `HF_HUB_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`,
+`TRANSFORMERS_OFFLINE=1`, and `NO_PROXY=*` (reading offline datasets from
+`SOCAIR_PROBE_DATASET_CACHE`, pinned by `SOCAIR_PROBE_DATASET_DIGEST=sha256:<hex>`).
+Deterministic scorers (MCQ log-likelihood, exact match, regex) are recorded as
+`deterministic`; LLM-judged suites require `SOCAIR_PROBE_JUDGE_DIGEST=sha256:<hex>`
+and are recorded as `llm-judge:sha256:<hex>` (judged measurements never FAIL).
+Setting `SOCAIR_PROBE_SUITE_MIN_SCORE` or `SOCAIR_PROBE_SUITE_MAX_SCORE` lets
+an organization raise a `LEAD` explicitly labelled `policy` when a task crosses
+its own threshold. Raw JSON result logs are copied to
+`SOCAIR_PROBE_ARTIFACT_DIR` when configured.
+
 ## Roadmap
 
 Each check below lands as a suite behind this protocol, records measurements,

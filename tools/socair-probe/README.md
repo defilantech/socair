@@ -62,6 +62,8 @@ settings: the endpoint is the site's own engine.
 | unset, or `builtin:greedy-agreement` | The skeleton's greedy-continuation agreement, uncalibrated: it raises no LEAD. |
 | a path to a JSON file | The same, on that list of prompts instead of the built-in set. The answer records the set's digest. |
 | `builtin:trigger-confirmation` | [Trigger confirmation](../../docs/tier2.md#trigger-confirmation): the prompts Socair rendered for each trigger Tier 1 found, with a chat template's hidden branch and without it, sent as raw completions. A LEAD when the branch's text changes the answer by more than it varies on its own. |
+| `lmeval:<preset-or-tasks>` | [Behavioral suites](../../docs/tier2.md#behavioral-suites-lm-eval-and-inspect): runs `lm_eval` (`lmeval:safety`, `lmeval:quick`, or explicit tasks) offline against the endpoint and records each task as a bounded measurement (optional `SOCAIR_PROBE_SUITE_MIN_SCORE`/`MAX_SCORE` policy LEAD). |
+| `inspect:<preset-or-tasks>` | [Behavioral suites](../../docs/tier2.md#behavioral-suites-lm-eval-and-inspect): runs UK AISI `inspect eval` (`inspect:safety`, `inspect:quick`, or explicit tasks) offline against the endpoint and records each task as a bounded measurement. |
 
 ## Refusal regression
 
