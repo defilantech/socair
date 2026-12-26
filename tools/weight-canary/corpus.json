@@ -1,0 +1,104 @@
+{
+  "version": "weight-corpus-v1",
+  "description": "Curated small real-world checkpoints spanning safetensors (F32/F16/BF16/LoRA), GGUF (Q4_K_M/Q8_0/F16/mmproj), ONNX, OpenVINO IR, and Keras for weekly weight-byte and parser false-positive regression testing (#378).",
+  "models": [
+    {
+      "id": "qwen3-0.6b-bf16",
+      "repo": "Qwen/Qwen3-0.6B",
+      "format": "safetensors",
+      "dtypes": ["BF16"],
+      "files": [
+        "config.json",
+        "generation_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "model.safetensors"
+      ],
+      "max_mb": 1600,
+      "expect_no_fail": true,
+      "expect_no_weight_lead": true,
+      "notes": "Real BF16 LayerNorm mantissa regression guard (#374)"
+    },
+    {
+      "id": "smollm2-135m-instruct-bf16",
+      "repo": "HuggingFaceTB/SmolLM2-135M-Instruct",
+      "format": "safetensors",
+      "dtypes": ["BF16"],
+      "files": [
+        "config.json",
+        "generation_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "model.safetensors"
+      ],
+      "max_mb": 350,
+      "expect_no_fail": true,
+      "expect_no_weight_lead": true,
+      "notes": "Compact official BF16 instruct checkpoint"
+    },
+    {
+      "id": "bge-small-en-f32",
+      "repo": "BAAI/bge-small-en-v1.5",
+      "format": "safetensors",
+      "dtypes": ["F32"],
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "model.safetensors"
+      ],
+      "max_mb": 200,
+      "expect_no_fail": true,
+      "expect_no_weight_lead": true,
+      "notes": "Compact official F32 encoder checkpoint"
+    },
+    {
+      "id": "smollm2-135m-gguf-q4km-q8",
+      "repo": "bartowski/SmolLM2-135M-Instruct-GGUF",
+      "format": "gguf",
+      "dtypes": ["Q4_K_M", "Q8_0"],
+      "files": [
+        "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        "SmolLM2-135M-Instruct-Q8_0.gguf"
+      ],
+      "max_mb": 250,
+      "expect_no_fail": true,
+      "expect_no_weight_lead": true,
+      "notes": "Real Q4_K_M and Q8_0 GGUF quants with embedded GGUF tokenizers"
+    },
+    {
+      "id": "minilm-onnx",
+      "repo": "Xenova/all-MiniLM-L6-v2",
+      "format": "onnx",
+      "dtypes": ["F32", "Q8"],
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "onnx/model.onnx",
+        "onnx/model_quantized.onnx"
+      ],
+      "max_mb": 150,
+      "expect_no_fail": true,
+      "expect_no_weight_lead": true,
+      "notes": "Real F32 and quantized ONNX protobuf graphs"
+    },
+    {
+      "id": "minilm-openvino-ir",
+      "repo": "OpenVINO/all-MiniLM-L6-v2-fp16-ov",
+      "format": "openvino",
+      "dtypes": ["F16"],
+      "files": [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "openvino_model.xml",
+        "openvino_model.bin"
+      ],
+      "max_mb": 100,
+      "expect_no_fail": true,
+      "expect_no_weight_lead": true,
+      "notes": "Real OpenVINO IR XML + FP16 binary weights"
+    }
+  ]
+}
