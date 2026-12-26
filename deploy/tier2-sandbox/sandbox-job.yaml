@@ -1,0 +1,235 @@
+# Turnkey Tier 2 hostile-sandbox Job (issue #18).
+#
+# Runs the site's production OpenAI-compatible inference engine as a Kubernetes
+# native sidecar (initContainer with restartPolicy: Always) beside Socair and
+# socair-probe in a single isolated pod over loopback (127.0.0.1:8000):
+#   - Label socair.ai/sandbox-role: isolated-job matches ONLY default-deny-all,
+#     giving the pod literal zero ingress and zero egress (not even DNS).
+#   - When the scanner container finishes, Kubernetes automatically stops the
+#     GPU engine sidecar so sandbox GPUs are never left pinned.
+#   - Scheduled exclusively onto dedicated tainted GPU nodes
+#     (socair.ai/tier2-sandbox=true:NoSchedule) so scans never compete with
+#     production serving GPUs.
+#   - Staged weights are mounted read-only from the airlock incoming PVC.
+#   - No private signing key enters the sandbox. Sign the resulting report.json
+#     offline with `socair sign --key operator.key --report report.json`.
+#
+# Before applying, EDIT:
+#   - initContainers[0].image (pin your production serving image by digest)
+#   - containers[0].image (pin your socair + socair-probe scanner image by digest)
+#   - MODEL_SUBPATH and SOCAIR_TIER2_PROBES
+#   - volumes.incoming-weights and volumes.output PVC names
+#   - Optional: set spec.template.spec.runtimeClassName (kata or gvisor) where
+#     your GPU node pool supports it (see docs/tier2-sandbox.md).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: socair-tier2-scan
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: socair
+        socair.ai/tier2-sandbox: "true"
+        socair.ai/sandbox-role: isolated-job
+    spec:
+      restartPolicy: Never
+      serviceAccountName: socair-tier2-sandbox
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      shareProcessNamespace: false
+      # Optional: enable VM or userspace-kernel isolation where GPU passthrough
+      # is configured on your sandbox pool (see docs/tier2-sandbox.md).
+      # runtimeClassName: kata
+      nodeSelector:
+        socair.ai/tier2-sandbox: "true"
+      tolerations:
+        - key: socair.ai/tier2-sandbox
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Production serving engine bound to loopback only. Replace image and
+        # args with your production stack (vLLM, llama.cpp, Dluth, etc.),
+        # keeping remote code disabled and weights mounted read-only.
+        - name: engine
+          image: vllm/vllm-openai:v0.11.0
+          restartPolicy: Always
+          args:
+            - --model
+            - /models/incoming/candidate-model
+            - --served-model-name
+            - candidate
+            - --host
+            - 127.0.0.1
+            - --port
+            - "8000"
+            - --enforce-eager
+            - --disable-log-requests
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+            - name: DO_NOT_TRACK
+              value: "1"
+            - name: NO_PROXY
+              value: "*"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+            - name: CUBLAS_WORKSPACE_CONFIG
+              value: ":4096:8"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "4"
+              memory: 16Gi
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "8"
+              memory: 32Gi
+              nvidia.com/gpu: "1"
+          startupProbe:
+            httpGet:
+              host: 127.0.0.1
+              path: /v1/models
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              host: 127.0.0.1
+              path: /v1/models
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: incoming-weights
+              mountPath: /models/incoming
+              readOnly: true
+            - name: engine-tmp
+              mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
+      containers:
+        # Built from deploy/tier2-sandbox/Dockerfile.scanner (combines the
+        # verified socair binary with Python 3 and tools/socair-probe).
+        # EDIT: pin your private registry image by digest.
+        - name: scanner
+          image: registry.example.internal/socair-tier2-scanner:0.1.0-rc.17
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              mkdir -p /output/tier2-artifacts
+              socair scan "/models/incoming/${MODEL_SUBPATH}" > /output/report.json
+              socair render --report /output/report.json > /output/report.html
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: MODEL_SUBPATH
+              value: candidate-model
+            - name: SOCAIR_EGRESS
+              value: deny
+            - name: SOCAIR_SCAN_TMP
+              value: /scratch
+            - name: SOCAIR_TIER2_HELPER
+              value: /usr/local/bin/socair-probe
+            - name: SOCAIR_TIER2_ENDPOINT
+              value: http://127.0.0.1:8000
+            - name: SOCAIR_TIER2_PROBES
+              value: builtin:trigger-confirmation
+            - name: SOCAIR_TIER2_NODE_CLASS
+              value: /etc/socair/node-class.json
+            - name: SOCAIR_TIER2_TIMEOUT
+              value: 30m
+            - name: SOCAIR_PROBE_ARTIFACT_DIR
+              value: /output/tier2-artifacts
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: NO_PROXY
+              value: "*"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          volumeMounts:
+            - name: incoming-weights
+              mountPath: /models/incoming
+              readOnly: true
+            - name: node-class
+              mountPath: /etc/socair
+              readOnly: true
+            - name: scanner-tmp
+              mountPath: /tmp
+            - name: scratch
+              mountPath: /scratch
+            - name: output
+              mountPath: /output
+      volumes:
+        - name: incoming-weights
+          persistentVolumeClaim:
+            claimName: socair-incoming
+            readOnly: true
+        - name: node-class
+          configMap:
+            name: socair-tier2-node-class
+        - name: engine-tmp
+          emptyDir:
+            sizeLimit: 10Gi
+        - name: scanner-tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: scratch
+          emptyDir:
+            sizeLimit: 100Gi
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi
+        - name: output
+          persistentVolumeClaim:
+            claimName: socair-tier2-reports

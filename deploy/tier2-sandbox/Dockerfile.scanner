@@ -1,0 +1,26 @@
+# Scanner image for the Tier 2 hostile sandbox (deploy/tier2-sandbox).
+#
+# Combines the verified `socair` binary from ghcr.io/defilantech/socair with
+# Python 3 and the stdlib-only `tools/socair-probe` helper, running as uid 65532
+# with a read-only root filesystem. Build from the repository root:
+#
+#   docker build -f deploy/tier2-sandbox/Dockerfile.scanner \
+#     --build-arg SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0-rc.17 \
+#     -t registry.example.internal/socair-tier2-scanner:0.1.0-rc.17 .
+#
+# For `garak:quick` / `garak:enterprise` packs, install your pinned offline
+# wheelhouse of `garak` in a derived site image before pushing to your private
+# registry so the sandbox never touches the internet at runtime.
+ARG SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0-rc.17
+FROM ${SOCAIR_IMAGE} AS socair-bin
+
+FROM python:3.12-slim
+COPY --from=socair-bin /usr/local/bin/socair /usr/local/bin/socair
+COPY --chmod=0555 tools/socair-probe/socair-probe /usr/local/bin/socair-probe
+COPY tools/socair-probe/socair_probe /usr/local/bin/socair_probe
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SOCAIR_EGRESS=deny \
+    SOCAIR_TIER2_HELPER=/usr/local/bin/socair-probe
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/socair"]

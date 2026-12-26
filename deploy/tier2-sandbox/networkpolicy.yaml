@@ -1,0 +1,98 @@
+# Network isolation for the Tier 2 hostile sandbox (issue #18).
+#
+# Requires a NetworkPolicy-enforcing CNI (Cilium, Calico, Antrea, or a cloud
+# CNI with NetworkPolicy enabled). Flannel and kind's default kindnetd do NOT
+# enforce NetworkPolicy; verify enforcement with scripts/tier2-sandbox-e2e.sh.
+#
+# 1. default-deny-all blocks all ingress and egress for every pod in
+#    socair-tier2-sandbox, including pods labeled socair.ai/sandbox-role:
+#    isolated-job (single-pod engine + scanner over loopback 127.0.0.1, which
+#    needs zero network access, not even DNS).
+# 2. engine-ingress-from-scanner is used in two-pod or differential topologies
+#    (for example, LLMKube starting an engine Deployment/InferenceService or a
+#    base-model reference engine in this namespace). It opens ONLY ingress on
+#    TCP 8000 from scanner pods in this same namespace. Engine pods keep zero
+#    egress (no internet, no DNS, no Kubernetes API, no serving plane).
+# 3. scanner-egress-to-engine opens ONLY egress from two-pod scanner pods to
+#    engine/reference-engine pods in this namespace on TCP 8000 and cluster
+#    kube-dns on UDP/TCP 53. No external CIDRs, metadata endpoints, API server,
+#    or other namespaces are reachable.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: engine-ingress-from-scanner
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+spec:
+  podSelector:
+    matchExpressions:
+      - key: socair.ai/sandbox-role
+        operator: In
+        values:
+          - engine
+          - reference-engine
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              socair.ai/sandbox-role: scanner
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scanner-egress-to-engine
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+spec:
+  podSelector:
+    matchLabels:
+      socair.ai/sandbox-role: scanner
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: socair.ai/sandbox-role
+                operator: In
+                values:
+                  - engine
+                  - reference-engine
+      ports:
+        - protocol: TCP
+          port: 8000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

@@ -128,9 +128,15 @@ Still to come:
 - **Behavioral suites as measurements**
   ([#157](https://github.com/defilantech/socair/issues/157)):
   lm-evaluation-harness, Inspect, and garak.
-- **A hostile sandbox** for Tier 2 runs
-  ([#18](https://github.com/defilantech/socair/issues/18)), an experimental
-  backdoor scanner that can only raise LEADs
+- **A hostile sandbox** for Tier 2 runs (shipped in
+  [`deploy/tier2-sandbox`](deploy/tier2-sandbox),
+  [docs/tier2-sandbox.md](docs/tier2-sandbox.md),
+  [#18](https://github.com/defilantech/socair/issues/18)): quarantine
+  namespace with `restricted` Pod Security Admission, zero cluster
+  credentials, default-deny egress `NetworkPolicy`, dedicated tainted GPU
+  pool, standalone Job and Argo `WorkflowTemplate`, and live egress
+  falsification (`scripts/tier2-sandbox-e2e.sh`).
+- Still experimental/planned: a backdoor scanner that can only raise LEADs
   ([#19](https://github.com/defilantech/socair/issues/19)), and a
   serving-stack differential
   ([#20](https://github.com/defilantech/socair/issues/20)).
