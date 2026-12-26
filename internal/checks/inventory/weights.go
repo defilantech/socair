@@ -655,10 +655,13 @@ func isPayloadLikeASCII(w []byte, minDistinct int) bool {
 // actual payload encoding (hex, base64/base64url, or cleartext prose/code)
 // rather than raw Gaussian BF16 mantissa bytes extracted into u16-low-byte
 // (e.g. 570 consecutive LayerNorm weights around ~10.0 whose low bytes fall
-// mostly in 'G'..'Z' and '[\]^_`' with zero whitespace and zero digits).
+// mostly in 'G'..'Z' and '[\]^_`' with zero whitespace and zero digits) or
+// positive F8_E4M3 block weight_scale tensors in ModelOpt NVFP4 checkpoints
+// (whose scales cluster across 0x44..0x7e, hitting 'A'..'Z', '[\]^_`', and
+// 'a'..'z' with heavy '\', '^', '`' density and zero low-ASCII delimiters).
 func matchesPayloadAlphabet(w []byte, ent float64) bool {
 	n := len(w)
-	var ws, lower, upper, digit, hexOK, b64OK, syntax int
+	var ws, lower, upper, digit, hexOK, b64OK, lowSyntax, rareNoise int
 	for _, c := range w {
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
@@ -684,12 +687,13 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 		case c == '+' || c == '/' || c == '=' || c == '_' || c == '-':
 			b64OK++
 			if c == '/' || c == '=' {
-				syntax++
+				lowSyntax++
 			}
-		case c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' ||
-			c == ':' || c == ';' || c == '.' || c == ',' || c == '"' || c == '\'' ||
-			c == '<' || c == '>':
-			syntax++
+		case c == '(' || c == ')' || c == ':' || c == ';' || c == '.' ||
+			c == ',' || c == '"' || c == '\'' || c == '<' || c == '>':
+			lowSyntax++
+		case c == '\\' || c == '^' || c == '`' || c == '~':
+			rareNoise++
 		}
 	}
 	// 1. Pure hex payload (e.g. hex-encoded shellcode or binary).
@@ -714,11 +718,20 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 		}
 	}
 	// 3. Cleartext prose, shell/Python/JS script, JSON, or URL list:
-	// either >= 2% whitespace or minified code (>= 20% lowercase + >= 4% syntax).
-	if ws*50 >= n {
+	// reject numeric F8_E4M3 scale bands heavy in ASCII-bridge characters
+	// ('\', '^', '`', '~') or lacking letters/low-ASCII delimiters.
+	if rareNoise*10 > n {
+		return false
+	}
+	// Spaced prose/code/data: >= 2% whitespace plus real letter density
+	// (>= 20% lowercase, or >= 50% uppercase with >= 4% whitespace).
+	if ws*50 >= n && (lower*5 >= n || (upper*2 >= n && ws*25 >= n)) {
 		return true
 	}
-	if lower*5 >= n && syntax*25 >= n {
+	// Minified zero-space code, JSON, or URL list: >= 20% lowercase plus
+	// >= 4% low-ASCII code/data delimiters (0x22..0x3e: () : ; . , " ' < > / =),
+	// excluding '[' ']' '{' '}' alone which sit inside F8_E4M3's 0x50..0x7e band.
+	if lower*5 >= n && lowSyntax*25 >= n {
 		return true
 	}
 	return false
