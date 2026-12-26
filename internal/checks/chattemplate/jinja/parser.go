@@ -710,27 +710,59 @@ func (e *exprParser) call(f Expr) (Expr, error) {
 	return Call{F: f, Args: args, Kw: kw}, nil
 }
 
-// args parses a parenthesized argument list.
+// args parses a parenthesized argument list, including *args and **kwargs
+// unpacking, enforcing Python/Jinja ordering rules.
 func (e *exprParser) args() ([]Expr, []Kw, error) {
 	if !e.accept(tOp, "(") {
 		return nil, nil, e.fail("want (")
 	}
 	var args []Expr
 	var kw []Kw
+	seenKw := false
+	seenKwUnpack := false
+	seenNames := map[string]bool{}
 	for !e.accept(tOp, ")") {
-		if t, ok := e.peek(); ok && t.kind == tName && e.i+1 < len(e.toks) && e.toks[e.i+1].v == "=" && e.toks[e.i+1].kind == tOp {
-			e.i += 2
+		switch {
+		case e.accept(tOp, "**"):
 			x, err := e.expr()
 			if err != nil {
 				return nil, nil, err
 			}
-			kw = append(kw, Kw{Name: t.v, X: x})
-		} else {
+			seenKw = true
+			seenKwUnpack = true
+			kw = append(kw, Kw{X: x, Unpack: true})
+		case e.accept(tOp, "*"):
+			if seenKwUnpack {
+				return nil, nil, e.fail("iterable argument unpacking follows keyword argument unpacking")
+			}
 			x, err := e.expr()
 			if err != nil {
 				return nil, nil, err
 			}
-			args = append(args, x)
+			args = append(args, Star{X: x})
+		default:
+			if t, ok := e.peek(); ok && t.kind == tName && e.i+1 < len(e.toks) && e.toks[e.i+1].v == "=" && e.toks[e.i+1].kind == tOp {
+				if seenNames[t.v] {
+					return nil, nil, e.fail("keyword argument repeated: " + t.v)
+				}
+				seenNames[t.v] = true
+				seenKw = true
+				e.i += 2
+				x, err := e.expr()
+				if err != nil {
+					return nil, nil, err
+				}
+				kw = append(kw, Kw{Name: t.v, X: x})
+			} else {
+				if seenKw {
+					return nil, nil, e.fail("positional argument follows keyword argument")
+				}
+				x, err := e.expr()
+				if err != nil {
+					return nil, nil, err
+				}
+				args = append(args, x)
+			}
 		}
 		if !e.accept(tOp, ",") {
 			if !e.accept(tOp, ")") {
@@ -802,11 +834,11 @@ func (e *exprParser) filterChain(x Expr) (Expr, error) {
 			}
 			tst.Name = t.v
 			if e.peekIs(tOp, "(") {
-				args, _, err := e.args()
+				args, kw, err := e.args()
 				if err != nil {
 					return nil, err
 				}
-				tst.Args = args
+				tst.Args, tst.Kw = args, kw
 			} else if n, ok := e.peek(); ok && (n.kind == tStr || n.kind == tNum ||
 				(n.kind == tName && !testStops[n.v])) {
 				a, err := e.primary()

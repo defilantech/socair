@@ -127,6 +127,16 @@ func TestRenderMatchesJinja(t *testing.T) {
 		{"{{ ['a', 'b'] | map('upper') | join }} {{ ['x', 'y'] | join(attribute='0') if false else 'n' }}", noVars, "AB n", ""},
 		{"{% set ns = namespace(found=false) %}{% for m in messages %}{% if m.role == 'user' %}{% set ns.found = true %}{% endif %}{% endfor %}{{ ns.found }}", convVars, "True", ""},
 		{"{{ '  ' ~ (messages[1].content | trim) ~ '\\n' }}", convVars, "  U1\n", ""},
+		// Argument unpacking (*args and **kwargs, #359).
+		{"{%- set a = dict(x=1) -%}{%- set a = dict(a, **{'y': 2}) -%}{{ a['x'] }}{{ a['y'] }}", noVars, "12", ""},
+		{"{%- set r = [1, 3] -%}{{ range(*r) | list }}", noVars, "[1, 2]", ""},
+		{"{%- set r = [1, 7] -%}{{ range(*r, 2) | list }}", noVars, "[1, 3, 5]", ""},
+		{"{%- set fn = {'name': 'f', 'namespace': 'ns', 'desc': 'ok'} -%}{%- set s = namespace(d=dict()) -%}{%- for k, v in fn.items() if k != 'namespace' -%}{%- set s.d = dict(s.d, **{k: v}) -%}{%- endfor -%}{{ s.d['name'] }}:{{ s.d['desc'] }}", noVars, "f:ok", ""},
+		{"{{ range(*1) }}", noVars, "", "FailError"},
+		{"{{ dict(**1) }}", noVars, "", "FailError"},
+		{"{{ dict(**{1: 'a'}) }}", noVars, "", "FailError"},
+		{"{{ dict(x=1, **{'x': 2}) }}", noVars, "", "FailError"},
+		{"{{ dict(**{'x': 1}, x=2) }}", noVars, "", "FailError"},
 	}
 	for _, c := range cases {
 		nodes, err := Parse(c.tpl)

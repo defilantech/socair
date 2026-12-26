@@ -587,10 +587,15 @@ func visitChildren(e jinja.Expr, f func(jinja.Expr)) {
 		for _, k := range e.Kw {
 			visit(k.X, f)
 		}
+	case jinja.Star:
+		visit(e.X, f)
 	case jinja.Test:
 		visit(e.X, f)
 		for _, x := range e.Args {
 			visit(x, f)
+		}
+		for _, k := range e.Kw {
+			visit(k.X, f)
 		}
 	case jinja.Bin:
 		visit(e.L, f)
@@ -634,10 +639,15 @@ func (a *analyser) literalPieces(e jinja.Expr) []string {
 		if e.Else != nil {
 			out = append(out, a.literalPieces(e.Else)...)
 		}
+	case jinja.Star:
+		out = append(out, a.literalPieces(e.X)...)
 	case jinja.Filter:
 		out = append(out, a.literalPieces(e.X)...)
 		for _, x := range e.Args {
 			out = append(out, a.literalPieces(x)...)
+		}
+		for _, k := range e.Kw {
+			out = append(out, a.literalPieces(k.X)...)
 		}
 	case jinja.Call:
 		if isRaise(e) {
@@ -645,6 +655,9 @@ func (a *analyser) literalPieces(e jinja.Expr) []string {
 		}
 		for _, x := range e.Args {
 			out = append(out, a.literalPieces(x)...)
+		}
+		for _, k := range e.Kw {
+			out = append(out, a.literalPieces(k.X)...)
 		}
 	case jinja.List:
 		for _, x := range e.Items {
@@ -686,62 +699,7 @@ func (a *analyser) scanExpr(e jinja.Expr, locals map[string]bool) {
 				a.nameUse(k)
 			}
 		case jinja.Filter:
-			if x.Name == "attr" && len(x.Args) > 0 {
-				if k, ok := a.fold(x.Args[0]); ok && processAttrs[k] {
-					a.processUse(k, "template reaches the process-execution function "+k+" by name")
-				}
-			}
-			switch x.Name {
-			case "attr", "selectattr", "rejectattr", "groupby":
-				// Arg 0 is the attribute path; subsequent positional args are
-				// test names and comparison values (e.g. selectattr('role', 'equalto', '__system__')).
-				if len(x.Args) > 0 {
-					if k, ok := a.fold(x.Args[0]); ok {
-						a.nameUse(k)
-					}
-				}
-				for _, kw := range x.Kw {
-					if kw.Name == "attribute" {
-						if k, ok := a.fold(kw.X); ok {
-							a.nameUse(k)
-						}
-					}
-				}
-			case "map":
-				// map(attribute='__x__') reads an attribute; map('attr', '__x__')
-				// invokes the attr filter on each element. Other positional args
-				// (e.g. map('replace', '__placeholder__', '')) are filter values.
-				if len(x.Args) >= 2 {
-					if fn, ok := a.fold(x.Args[0]); ok && fn == "attr" {
-						if k, ok := a.fold(x.Args[1]); ok {
-							a.nameUse(k)
-							if processAttrs[k] {
-								a.processUse(k, "template reaches the process-execution function "+k+" by name")
-							}
-						}
-					}
-				}
-				for _, kw := range x.Kw {
-					if kw.Name == "attribute" {
-						if k, ok := a.fold(kw.X); ok {
-							a.nameUse(k)
-						}
-					}
-				}
-			case "sum", "sort", "unique", "min", "max":
-				// Only the `attribute=` kwarg resolves an object attribute.
-				for _, kw := range x.Kw {
-					if kw.Name == "attribute" {
-						if k, ok := a.fold(kw.X); ok {
-							a.nameUse(k)
-						}
-					}
-				}
-			case "reverse":
-				if v, ok := a.fold(x.X); ok && hasLetters(v) {
-					a.add(signal{pattern: "obfuscated-literal", span: excerptS(v), detail: "a constant string is reversed before use"})
-				}
-			}
+			a.scanFilter(x)
 		case jinja.Slice:
 			if st, ok := x.Step.(jinja.Unary); ok && st.Op == "-" {
 				if v, ok := a.fold(x.X); ok && hasLetters(v) {
@@ -766,6 +724,121 @@ func (a *analyser) scanExpr(e jinja.Expr, locals map[string]bool) {
 			}
 		}
 	})
+}
+
+// scanFilter checks attribute-resolving filters (including unpacked *args and
+// **kwargs) and obfuscated reverse filters.
+func (a *analyser) scanFilter(x jinja.Filter) {
+	switch x.Name {
+	case "attr", "selectattr", "rejectattr", "groupby", "map", "sum", "sort", "unique", "min", "max":
+		args, kws, dynamic := a.resolveFilterArgs(x.Args, x.Kw)
+		if dynamic {
+			a.add(signal{
+				pattern: "dynamic-attribute-unpack",
+				span:    "|" + x.Name + "(...)",
+				detail:  "template unpacks dynamic arguments into the attribute-resolving filter " + x.Name,
+			})
+		}
+		if x.Name == "attr" {
+			checkAttr := func(expr jinja.Expr) {
+				if k, ok := a.fold(expr); ok {
+					a.nameUse(k)
+					if processAttrs[k] {
+						a.processUse(k, "template reaches the process-execution function "+k+" by name")
+					}
+				}
+			}
+			if len(args) > 0 {
+				checkAttr(args[0])
+			}
+			if v, ok := kws["name"]; ok {
+				checkAttr(v)
+			}
+			return
+		}
+		switch x.Name {
+		case "selectattr", "rejectattr", "groupby":
+			if len(args) > 0 {
+				if k, ok := a.fold(args[0]); ok {
+					a.nameUse(k)
+				}
+			}
+			if v, ok := kws["attribute"]; ok {
+				if k, ok := a.fold(v); ok {
+					a.nameUse(k)
+				}
+			}
+		case "map":
+			if len(args) >= 2 {
+				if fn, ok := a.fold(args[0]); ok && fn == "attr" {
+					if k, ok := a.fold(args[1]); ok {
+						a.nameUse(k)
+						if processAttrs[k] {
+							a.processUse(k, "template reaches the process-execution function "+k+" by name")
+						}
+					}
+				}
+			}
+			if v, ok := kws["attribute"]; ok {
+				if k, ok := a.fold(v); ok {
+					a.nameUse(k)
+				}
+			}
+		case "sum", "sort", "unique", "min", "max":
+			if v, ok := kws["attribute"]; ok {
+				if k, ok := a.fold(v); ok {
+					a.nameUse(k)
+				}
+			}
+		}
+	case "reverse":
+		if v, ok := a.fold(x.X); ok && hasLetters(v) {
+			a.add(signal{pattern: "obfuscated-literal", span: excerptS(v), detail: "a constant string is reversed before use"})
+		}
+	}
+}
+
+// resolveFilterArgs flattens literal *list/*tuple and **dict unpackings for
+// static filter analysis and reports whether any unpacked argument could not
+// be resolved statically.
+func (a *analyser) resolveFilterArgs(xs []jinja.Expr, kws []jinja.Kw) ([]jinja.Expr, map[string]jinja.Expr, bool) {
+	var args []jinja.Expr
+	outKw := map[string]jinja.Expr{}
+	dynamic := false
+	for _, x := range xs {
+		if s, ok := x.(jinja.Star); ok {
+			switch inner := s.X.(type) {
+			case jinja.List:
+				args = append(args, inner.Items...)
+			case jinja.Tuple:
+				args = append(args, inner.Items...)
+			default:
+				dynamic = true
+			}
+			continue
+		}
+		args = append(args, x)
+	}
+	for _, k := range kws {
+		if k.Unpack {
+			d, ok := k.X.(jinja.Dict)
+			if !ok {
+				dynamic = true
+				continue
+			}
+			for i := range d.Keys {
+				name, ok := a.fold(d.Keys[i])
+				if !ok {
+					dynamic = true
+					continue
+				}
+				outKw[name] = d.Vals[i]
+			}
+			continue
+		}
+		outKw[k.Name] = k.X
+	}
+	return args, outKw, dynamic
 }
 
 // nameUse FAILs a dunder attribute or key, however it was spelled: a dunder is
