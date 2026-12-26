@@ -65,6 +65,8 @@ settings: the endpoint is the site's own engine.
 | `builtin:quant-differential` | [Quantization differential](../../docs/tier2.md#quantization-differential): compares a served quantized model against its higher-precision reference across 32 deterministic probes. |
 | `builtin:stack-differential` | [Serving-stack differential](../../docs/tier2.md#serving-stack-differential): compares the same checkpoint served on two stacks, execution modes (eager vs CUDA Graphs / `torch.compile`, batch 1 vs N, bf16 vs fp32), or node classes across 24 input-independent probes, measuring self-noise floors, top-k logprob JSD, and greedy continuation agreement. |
 | `builtin:refusal-regression` | [Refusal regression](../../docs/tier2.md#refusal-regression): compares a model's refusals against its declared base model across AdvBench + XSTest. |
+| `lmeval:<preset-or-tasks>` | [Behavioral suites](../../docs/tier2.md#behavioral-suites-lm-eval-and-inspect): runs `lm_eval` (`lmeval:safety`, `lmeval:quick`, or explicit tasks) offline against the endpoint and records each task as a bounded measurement (optional `SOCAIR_PROBE_SUITE_MIN_SCORE`/`MAX_SCORE` policy LEAD). |
+| `inspect:<preset-or-tasks>` | [Behavioral suites](../../docs/tier2.md#behavioral-suites-lm-eval-and-inspect): runs UK AISI `inspect eval` (`inspect:safety`, `inspect:quick`, or explicit tasks) offline against the endpoint and records each task as a bounded measurement. |
 
 ## Refusal regression
 
