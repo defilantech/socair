@@ -2192,6 +2192,12 @@ Following the systematic audit of all `FAIL` emitters across `internal/checks/` 
 5. **Chat template filter arguments and `is defined` (`chattemplate/analyze.go`):** checks only attribute-resolving arguments (`attr`/`selectattr`/`rejectattr`/`groupby` arg 0, `attribute=` kwargs, `map('attr', ...)`) for dunders instead of comparison/replacement string values, and exempts `x is defined`/`undefined` tests from `moduleUse`.
 6. **GGUF directory embedded tokenizers (`engine/scandir.go`, `ggufdir.go`):** inspects embedded GGUF tokenizers in GGUF-only directories (skipping `mmproj`/projector files without vocabularies) instead of leaving `Tokenizer config` as `NOT_TESTED`.
 
+## Chat-template `*args` and `**kwargs` argument unpacking (2026-12-26, check set tier1/0.24)
+
+Scanning `deepseek-ai/DeepSeek-V4.1-Flash-1214` (`1589ebaad349c28fa53ee02584ff0b48c1728522`) on `tier1/0.23` raised a `LEAD` (`unanalysable-template: template does not parse: line 70: unexpected **`) on valid Jinja copying tool schema fields (`dict(schema.d, **{k: v})`).
+
+`tier1/0.24` (#359) adds `*args` (`jinja.Star`) and `**kwargs` (`jinja.Kw.Unpack`) parsing, bounded evaluation (enforcing iterable/mapping types, string keys, and duplicate-keyword rejection matching Jinja2), and static analysis coverage: all unpacked expressions are visited for code reach, literal `*list`/`*tuple` and `**dict` unpackings into attribute-resolving filters (`attr`, `selectattr`, `rejectattr`, `groupby`, `map`, `sum`, `sort`, `unique`, `min`, `max`) continue to `FAIL` on dunder/process names, and unresolvable dynamic unpackings into those filters raise `LEAD` (`dynamic-attribute-unpack`, high). DeepSeek's `dict(schema.d, **{k: v})` and `range(*r)` now parse, render, and `PASS` with zero benchmark regressions.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

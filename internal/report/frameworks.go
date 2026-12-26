@@ -53,6 +53,7 @@ var patternSeverity = map[string]string{
 	"publisher-signature-invalid":   SeverityHigh,
 	"content-conditional-injection": SeverityHigh,
 	"obfuscated-literal":            SeverityHigh,
+	"dynamic-attribute-unpack":      SeverityHigh,
 	"token-instruction":             SeverityHigh,
 	"normalizer-injects-special":    SeverityHigh,
 	"template-injects-token":        SeverityHigh,

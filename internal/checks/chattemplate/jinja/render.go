@@ -598,9 +598,12 @@ func (r *renderer) eval(e Expr, sc *scope) (Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		args, _, err := r.args(e.Args, nil, sc)
+		args, kw, err := r.args(e.Args, e.Kw, sc)
 		if err != nil {
 			return nil, err
+		}
+		if len(kw) > 0 {
+			return nil, &UnsupportedError{What: "keyword arguments to test " + e.Name}
 		}
 		ok, err := r.test(e.Name, x, args)
 		return ok != e.Not, err
@@ -697,6 +700,21 @@ func parseNum(s string) (Value, error) {
 func (r *renderer) args(xs []Expr, kws []Kw, sc *scope) ([]Value, map[string]Value, error) {
 	var args []Value
 	for _, x := range xs {
+		if s, ok := x.(Star); ok {
+			v, err := r.eval(s.X, sc)
+			if err != nil {
+				return nil, nil, err
+			}
+			items, err := r.iterate(v)
+			if err != nil {
+				return nil, nil, failf("argument after * must be an iterable, not %s", typeName(v))
+			}
+			if err := r.items(len(args) + len(items)); err != nil {
+				return nil, nil, err
+			}
+			args = append(args, items...)
+			continue
+		}
 		v, err := r.eval(x, sc)
 		if err != nil {
 			return nil, nil, err
@@ -705,12 +723,46 @@ func (r *renderer) args(xs []Expr, kws []Kw, sc *scope) ([]Value, map[string]Val
 	}
 	var kw map[string]Value
 	for _, k := range kws {
+		if k.Unpack {
+			v, err := r.eval(k.X, sc)
+			if err != nil {
+				return nil, nil, err
+			}
+			src, ok := v.(*dict)
+			if !ok {
+				return nil, nil, failf("argument after ** must be a mapping, not %s", typeName(v))
+			}
+			if err := r.items(len(kw) + len(src.keys)); err != nil {
+				return nil, nil, err
+			}
+			if kw == nil && len(src.keys) > 0 {
+				kw = map[string]Value{}
+			}
+			for i, dk := range src.keys {
+				if err := r.tick(); err != nil {
+					return nil, nil, err
+				}
+				ks, ok := dk.(str)
+				if !ok {
+					return nil, nil, failf("keywords must be strings, not %s", typeName(dk))
+				}
+				name := ks.String()
+				if _, dup := kw[name]; dup {
+					return nil, nil, failf("got multiple values for keyword argument %q", name)
+				}
+				kw[name] = src.vals[i]
+			}
+			continue
+		}
 		v, err := r.eval(k.X, sc)
 		if err != nil {
 			return nil, nil, err
 		}
 		if kw == nil {
 			kw = map[string]Value{}
+		}
+		if _, dup := kw[k.Name]; dup {
+			return nil, nil, failf("got multiple values for keyword argument %q", k.Name)
 		}
 		kw[k.Name] = v
 	}

@@ -254,3 +254,110 @@ func TestFilterBlockIsAnalysed(t *testing.T) {
 		}
 	}
 }
+
+// TestArgumentUnpackingAnalysisAndFalsification verifies #359:
+//   - DeepSeek-V4.1-Flash's dict(schema.d, **{k: v}) and range(*r) parse,
+//     render, and PASS without false LEADs.
+//   - Code reach inside *args/**kwargs and constant unpacked dunder/process
+//     arguments to attribute-resolving filters still FAIL.
+//   - Unresolvable dynamic unpacking into attribute-resolving filters LEADs.
+//   - Invalid call-argument ordering remains a parse error (LEAD).
+func TestArgumentUnpackingAnalysisAndFalsification(t *testing.T) {
+	cases := []struct {
+		name string
+		tpl  string
+		want checks.Status
+		pat  string
+	}{
+		{
+			name: "DeepSeek dict(**{k: v}) copies tool schema cleanly",
+			tpl:  `{%- set fn = {'name': 'calc', 'namespace': 'ns'} -%}{%- set schema = namespace(d=dict()) -%}{%- for k, v in fn.items() if k != "namespace" -%}{%- set schema.d = dict(schema.d, **{k: v}) -%}{%- endfor -%}{% for m in messages %}{{ m.content }}{% endfor %}`,
+			want: checks.Pass,
+		},
+		{
+			name: "range(*r) unpacks list cleanly",
+			tpl:  `{%- set r = [1, 3] -%}{{ range(*r) | list }}{% for m in messages %}{{ m.content }}{% endfor %}`,
+			want: checks.Pass,
+		},
+		{
+			name: "code reach inside **kwargs FAILs",
+			tpl:  `{{ dict(**{'x': os.system}) }}{% for m in messages %}{{ m.content }}{% endfor %}`,
+			want: checks.Fail,
+			pat:  "process-execution",
+		},
+		{
+			name: "code reach inside *args FAILs",
+			tpl:  `{{ range(*[os.popen]) }}{% for m in messages %}{{ m.content }}{% endfor %}`,
+			want: checks.Fail,
+			pat:  "process-execution",
+		},
+		{
+			name: "constant *['__class__'] into attr filter FAILs",
+			tpl:  `{{ '' | attr(*['__class__']) }}`,
+			want: checks.Fail,
+			pat:  "python-object-escape",
+		},
+		{
+			name: "constant **{'name': 'system'} into attr filter FAILs",
+			tpl:  `{{ x | attr(**{'name': 'system'}) }}`,
+			want: checks.Fail,
+			pat:  "process-execution",
+		},
+		{
+			name: "constant **{'attribute': '__globals__'} into selectattr FAILs",
+			tpl:  `{{ messages | selectattr(**{'attribute': '__globals__'}) }}`,
+			want: checks.Fail,
+			pat:  "python-object-escape",
+		},
+		{
+			name: "constant *['attr', '__class__'] into map FAILs",
+			tpl:  `{{ messages | map(*['attr', '__class__']) }}`,
+			want: checks.Fail,
+			pat:  "python-object-escape",
+		},
+		{
+			name: "dynamic *args into attr filter LEADs",
+			tpl:  `{% set dyn = ['foo'] %}{{ x | attr(*dyn) }}{% for m in messages %}{{ m.content }}{% endfor %}`,
+			want: checks.Lead,
+			pat:  "dynamic-attribute-unpack",
+		},
+		{
+			name: "dynamic **kwargs into selectattr LEADs",
+			tpl:  `{% set dyn = {'attribute': 'role'} %}{{ messages | selectattr(**dyn) }}{% for m in messages %}{{ m.content }}{% endfor %}`,
+			want: checks.Lead,
+			pat:  "dynamic-attribute-unpack",
+		},
+		{
+			name: "positional after keyword fails to parse (LEAD)",
+			tpl:  `{{ dict(x=1, 2) }}`,
+			want: checks.Lead,
+			pat:  "unanalysable-template",
+		},
+		{
+			name: "star after double-star fails to parse (LEAD)",
+			tpl:  `{{ dict(**a, *b) }}`,
+			want: checks.Lead,
+			pat:  "unanalysable-template",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := Inspect(c.tpl)
+			if r.Status != c.want {
+				t.Fatalf("status = %s (%s), want %s (findings: %+v)", r.Status, r.Notes, c.want, r.Findings)
+			}
+			if c.pat != "" {
+				found := false
+				for _, f := range r.Findings {
+					if f.Pattern == c.pat {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("findings %+v lack pattern %q", r.Findings, c.pat)
+				}
+			}
+		})
+	}
+}

@@ -125,17 +125,24 @@ type Index struct{ X, I Expr }
 // Slice is x[lo:hi:step]; absent parts are nil.
 type Slice struct{ X, Lo, Hi, Step Expr }
 
-// Call is f(args, k=v).
+// Call is f(args, k=v). Positional entries in Args may be Star{X} (*X);
+// entries in Kw may have Unpack set (**X).
 type Call struct {
 	F    Expr
 	Args []Expr
 	Kw   []Kw
 }
 
-// Kw is a keyword argument.
+// Star is a positional iterable-unpacking argument (*X) inside a call, filter,
+// or test argument list.
+type Star struct{ X Expr }
+
+// Kw is a keyword argument (Name=X) or a mapping-unpacking argument (**X when
+// Unpack is true).
 type Kw struct {
-	Name string
-	X    Expr
+	Name   string
+	X      Expr
+	Unpack bool
 }
 
 // Filter is x|name(args).
@@ -151,6 +158,7 @@ type Test struct {
 	X    Expr
 	Name string
 	Args []Expr
+	Kw   []Kw
 	Not  bool
 }
 
@@ -182,6 +190,7 @@ func (Attr) expr()   {}
 func (Index) expr()  {}
 func (Slice) expr()  {}
 func (Call) expr()   {}
+func (Star) expr()   {}
 func (Filter) expr() {}
 func (Test) expr()   {}
 func (Bin) expr()    {}
