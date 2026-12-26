@@ -21,7 +21,7 @@
 		"@fontsource/archivo": "^5.3.1",
 		"@fontsource/jetbrains-mono": "^5.3.1",
 		"@sveltejs/adapter-static": "^4.0.1",
-		"@sveltejs/kit": "^3.4.0",
+		"@sveltejs/kit": "^3.7.0",
 		"@sveltejs/vite-plugin-svelte": "^7.1.2",
 		"@types/node": "^22.20.8",
 		"svelte": "^5.61.1",
