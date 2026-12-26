@@ -1,0 +1,234 @@
+# Argo Workflows template for Tier 2 hostile-sandbox evaluation (issue #18).
+#
+# Runs an isolated Tier 1 + Tier 2 scan in socair-tier2-sandbox with the site's
+# production serving engine as a native sidecar over loopback (127.0.0.1:8000):
+#   - Zero ingress and zero egress (label socair.ai/sandbox-role: isolated-job).
+#   - No cluster credentials (automountServiceAccountToken: false).
+#   - Dedicated tainted GPU pool (socair.ai/tier2-sandbox=true:NoSchedule).
+#   - Staged weights mounted read-only from the airlock incoming PVC.
+#   - Supports builtin:trigger-confirmation, builtin:greedy-agreement,
+#     garak:quick, garak:enterprise, or any custom probe pack installed in the
+#     scanner image, capturing unsigned report.json, report.html, and native
+#     Garak HTML/JSONL artifacts for offline operator review and signing.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: socair-tier2-sandbox
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+spec:
+  entrypoint: tier2-scan
+  serviceAccountName: socair-tier2-sandbox
+  automountServiceAccountToken: false
+  activeDeadlineSeconds: 3600
+  arguments:
+    parameters:
+      - name: model-subpath
+        value: candidate-model
+      - name: probe-pack
+        value: builtin:trigger-confirmation
+      - name: engine-image
+        value: vllm/vllm-openai:v0.11.0
+      - name: scanner-image
+        value: registry.example.internal/socair-tier2-scanner:0.1.0-rc.17
+      - name: incoming-pvc
+        value: socair-incoming
+      - name: output-pvc
+        value: socair-tier2-reports
+      - name: gpu-count
+        value: "1"
+      - name: timeout
+        value: 30m
+  podMetadata:
+    labels:
+      app.kubernetes.io/part-of: socair
+      socair.ai/tier2-sandbox: "true"
+      socair.ai/sandbox-role: isolated-job
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  nodeSelector:
+    socair.ai/tier2-sandbox: "true"
+  tolerations:
+    - key: socair.ai/tier2-sandbox
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  volumes:
+    - name: incoming-weights
+      persistentVolumeClaim:
+        claimName: "{{workflow.parameters.incoming-pvc}}"
+        readOnly: true
+    - name: node-class
+      configMap:
+        name: socair-tier2-node-class
+    - name: engine-tmp
+      emptyDir:
+        sizeLimit: 10Gi
+    - name: scanner-tmp
+      emptyDir:
+        sizeLimit: 2Gi
+    - name: scratch
+      emptyDir:
+        sizeLimit: 100Gi
+    - name: dshm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 8Gi
+    - name: output
+      persistentVolumeClaim:
+        claimName: "{{workflow.parameters.output-pvc}}"
+  templates:
+    - name: tier2-scan
+      podSpecPatch: |
+        hostNetwork: false
+        hostPID: false
+        hostIPC: false
+        shareProcessNamespace: false
+      initContainers:
+        - name: engine
+          image: "{{workflow.parameters.engine-image}}"
+          restartPolicy: Always
+          args:
+            - --model
+            - "/models/incoming/{{workflow.parameters.model-subpath}}"
+            - --served-model-name
+            - candidate
+            - --host
+            - 127.0.0.1
+            - --port
+            - "8000"
+            - --enforce-eager
+            - --disable-log-requests
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+            - name: DO_NOT_TRACK
+              value: "1"
+            - name: NO_PROXY
+              value: "*"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
+            - name: CUBLAS_WORKSPACE_CONFIG
+              value: ":4096:8"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "4"
+              memory: 16Gi
+              nvidia.com/gpu: "{{workflow.parameters.gpu-count}}"
+            limits:
+              cpu: "8"
+              memory: 32Gi
+              nvidia.com/gpu: "{{workflow.parameters.gpu-count}}"
+          startupProbe:
+            httpGet:
+              host: 127.0.0.1
+              path: /v1/models
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              host: 127.0.0.1
+              path: /v1/models
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: incoming-weights
+              mountPath: /models/incoming
+              readOnly: true
+            - name: engine-tmp
+              mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
+      container:
+        name: scanner
+        image: "{{workflow.parameters.scanner-image}}"
+        command:
+          - /bin/sh
+          - -eu
+          - -c
+          - |
+            run_dir="/output/${WORKFLOW_NAME}"
+            mkdir -p "${run_dir}/tier2-artifacts"
+            export SOCAIR_PROBE_ARTIFACT_DIR="${run_dir}/tier2-artifacts"
+            socair scan "/models/incoming/${MODEL_SUBPATH}" > "${run_dir}/report.json"
+            socair render --report "${run_dir}/report.json" > "${run_dir}/report.html"
+        env:
+          - name: HOME
+            value: /tmp
+          - name: TMPDIR
+            value: /tmp
+          - name: WORKFLOW_NAME
+            value: "{{workflow.name}}"
+          - name: MODEL_SUBPATH
+            value: "{{workflow.parameters.model-subpath}}"
+          - name: SOCAIR_EGRESS
+            value: deny
+          - name: SOCAIR_SCAN_TMP
+            value: /scratch
+          - name: SOCAIR_TIER2_HELPER
+            value: /usr/local/bin/socair-probe
+          - name: SOCAIR_TIER2_ENDPOINT
+            value: http://127.0.0.1:8000
+          - name: SOCAIR_TIER2_PROBES
+            value: "{{workflow.parameters.probe-pack}}"
+          - name: SOCAIR_TIER2_NODE_CLASS
+            value: /etc/socair/node-class.json
+          - name: SOCAIR_TIER2_TIMEOUT
+            value: "{{workflow.parameters.timeout}}"
+          - name: HF_HUB_OFFLINE
+            value: "1"
+          - name: TRANSFORMERS_OFFLINE
+            value: "1"
+          - name: NO_PROXY
+            value: "*"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+              - ALL
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+          limits:
+            cpu: "4"
+            memory: 8Gi
+        volumeMounts:
+          - name: incoming-weights
+            mountPath: /models/incoming
+            readOnly: true
+          - name: node-class
+            mountPath: /etc/socair
+            readOnly: true
+          - name: scanner-tmp
+            mountPath: /tmp
+          - name: scratch
+            mountPath: /scratch
+          - name: output
+            mountPath: /output

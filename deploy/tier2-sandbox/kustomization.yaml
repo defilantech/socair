@@ -1,0 +1,16 @@
+# Base quarantine environment for Tier 2 hostile-sandbox runs (issue #18).
+#
+# Applies the restricted namespace, zero-RBAC ServiceAccount, default-deny
+# NetworkPolicies, and node-class ConfigMap:
+#   kubectl apply -k deploy/tier2-sandbox
+#
+# Run workloads using either sandbox-job.yaml (plain Kubernetes Job) or
+# argo-workflowtemplate.yaml (Argo Workflows) after editing image digests,
+# PVC names, and node-class.json for your site. See docs/tier2-sandbox.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: socair-tier2-sandbox
+resources:
+  - namespace.yaml
+  - networkpolicy.yaml
+  - node-class-configmap.yaml

@@ -297,10 +297,14 @@ third-party code beside it. Run both as you would any untrusted workload:
   **read-only root filesystem**; the weights mounted read-only.
 - **Deny-all egress.** Allow only the path from the helper to the engine. The
   bundled helper ignores proxy settings.
-- **A quarantine namespace** that holds nothing else, on the GPU nodes of the
-  class being measured, torn down after the run. LLMKube can stand one up:
-  the model served from the airlock's staged copy, in its own namespace, with a
-  NetworkPolicy that denies egress.
+- **A quarantine namespace** that holds nothing else, on dedicated tainted GPU
+  nodes of the class being measured, torn down after the run. Turnkey
+  manifests (`restricted` Pod Security Admission, zero-RBAC ServiceAccount,
+  default-deny `NetworkPolicy`, single-pod zero-egress `Job`, Argo
+  `WorkflowTemplate`, and an egress falsification script) live in
+  [`deploy/tier2-sandbox`](../deploy/tier2-sandbox) and are documented in
+  [tier2-sandbox.md](tier2-sandbox.md). LLMKube can also stand up the engine
+  inside `socair-tier2-sandbox` from the airlock's staged copy.
 - Socair passes the helper no token of its own (above), and the helper sends
   none but `SOCAIR_PROBE_API_KEY` to the endpoint.
 

@@ -1,0 +1,31 @@
+# Quarantine namespace for Tier 2 hostile-sandbox model evaluation (issue #18).
+#
+# Pod Security Admission enforces the Kubernetes "restricted" profile on every
+# pod created here, rejecting privileged containers, root UIDs, host namespaces,
+# unsafe volume types, and missing seccomp profiles at admission time.
+#
+# The ServiceAccount has automountServiceAccountToken: false and holds zero
+# RBAC Roles or ClusterRoles: sandbox pods receive no cluster credentials.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: socair-tier2-sandbox
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+automountServiceAccountToken: false

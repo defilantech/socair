@@ -1,0 +1,55 @@
+# Node-class declaration for Tier 2 measurements (docs/tier2.md, #154).
+#
+# EDIT every field to match the exact sandbox GPU node pool and production
+# serving engine image you are measuring. Any unreported text field may be
+# left empty, any unreported count 0, and any unreported boolean null (unknown,
+# not false). Socair computes the canonical SHA-256 hash of these facts and
+# embeds it in the report's tier2.node_classes section; measurements on this
+# node class say nothing about any other node class.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: socair-tier2-node-class
+  namespace: socair-tier2-sandbox
+  labels:
+    app.kubernetes.io/part-of: socair
+    socair.ai/tier2-sandbox: "true"
+data:
+  node-class.json: |
+    {
+      "schema": "socair.nodeclass/v1",
+      "gpu_model": "NVIDIA H100 80GB HBM3",
+      "compute_capability": "9.0",
+      "gpu_count": 1,
+      "interconnect": "PCIe Gen5",
+      "driver": "570.124.06",
+      "vbios": "",
+      "ecc": true,
+      "mig": "disabled",
+      "cc_mode": "off",
+      "cuda": "12.8",
+      "cublas": "",
+      "cudnn": "",
+      "nccl": "",
+      "container_image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "engine_name": "vllm",
+      "engine_version": "0.11.0",
+      "engine_commit": "",
+      "dtype": "bfloat16",
+      "weight_quantization": "none",
+      "kv_cache_quantization": "auto",
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "expert_parallel_size": 1,
+      "attention_backend": "FLASH_ATTN",
+      "cuda_graphs": false,
+      "torch_compile": false,
+      "eager": true,
+      "batch_invariant": false,
+      "prefix_caching": false,
+      "chunked_prefill": false,
+      "speculative_decoding": "off",
+      "env": {
+        "CUBLAS_WORKSPACE_CONFIG": ":4096:8"
+      }
+    }
