@@ -461,13 +461,15 @@ manifest digest, which is what these verifiers compare with the image.
   in [`policies/kyverno`](../policies/kyverno) do this and read the promotion
   state; [admission.md](admission.md) describes them and the kind test that
   runs them against attached artifacts.
-- **Sigstore policy-controller** (v0.15.1) is not served yet. For an
-  authority with a key, it reads only cosign's legacy `sha256-<hex>.att` tag,
-  and refuses the bundle format ("when using the new bundle format, the
-  authority must be keyless"). Socair does not write that tag: it is cosign's
-  own, shared with every cosign attestation of the image, and rewriting it
-  risks another tool's data. [admission.md](admission.md#sigstore-policy-controller)
-  says what would close the gap.
+- **Sigstore policy-controller** (v0.15.1) requires `keyless` authorities when
+  using `signatureFormat: bundle` ("when using the new bundle format, the
+  authority must be keyless"). Socair serves this directly via optional keyless
+  attaching (`socair attach --sigstore <private|public>`) and the
+  `ClusterImagePolicy` manifests in
+  [`policies/sigstore-policy-controller`](../policies/sigstore-policy-controller);
+  for air-gapped clusters using offline Ed25519 `--key` bindings, use
+  [`policies/kyverno`](../policies/kyverno). See
+  [admission.md](admission.md#sigstore-policy-controller).
 
 Notes for a policy author:
 

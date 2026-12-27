@@ -31,9 +31,11 @@ next version, not by re-tagging.
      `README.md`, `docs/kubernetes.md`, and `docs/verify-release.md`, between
      `x-release-please` markers.
 
-   To release a version other than the next candidate, such as 0.1.0, merge a
-   pull request that sets `"release-as": "0.1.0"` in the package's entry in
-   `release-please-config.json`, and remove it after that release.
+   To release a version other than the next candidate, such as graduating to
+   0.1.0 GA, merge a pull request that sets `"release-as": "0.1.0"`,
+   `"prerelease": false`, and `"versioning": "default"` (removing
+   `"prerelease-type": "rc"`) in `release-please-config.json`, then remove
+   `"release-as"` after that release.
 
    It runs as the `defilantech-release` GitHub App, whose client id
    (`RELEASE_APP_CLIENT_ID`) and private key (`RELEASE_APP_PRIVATE_KEY`) are a

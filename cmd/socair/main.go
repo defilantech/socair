@@ -160,6 +160,8 @@ Usage:
                            fingerprint every tensor: a socair.tensors/v1 manifest (docs/tensors.md)
   socair tensors diff <artifact|manifest> <reference artifact|manifest>
                            compare two models tensor by tensor; exit 1 unless every tensor matches by name
+  socair tensors lineage <artifact> <base> [--out <file>]
+                           compute cross-format spectral residual lineage against a base model
   socair tensors merge-check <artifact> <parent-a> <parent-b> [--out <file>]
                            decompose an artifact against two parents (linear interpolation or frankenmerge)
   socair render <path>     scan and write the HTML report to stdout (unsigned; --pdf, --sarif, --cyclonedx <out>)
@@ -177,11 +179,11 @@ Usage:
                            write a canonical tokenizer table for a feed or SOCAIR_TOKENIZER_REFERENCE
   socair feed lineage-fingerprint <path> --name <name> [--alias <a1,a2>] [--samples <n>]
                            write a compact base-model lineage fingerprint for a feed's lineage/ directory
-  socair accept --attestation <r.dsse.json> --key <acceptor.key> --by <name> --expires <time>
+  socair accept --attestation <r.dsse.json> --key <acceptor.key> (--trusted <key.pub|dir> | --store <path>) --by <name> --expires <time>
                            sign an acceptance of a withheld report's untested surfaces
-  socair review --attestation <r.dsse.json> --key <reviewer.key> --by <name> --expires <time> --statement <text>
+  socair review --attestation <r.dsse.json> --key <reviewer.key> (--trusted <key.pub|dir> | --store <path>) --by <name> --expires <time> --statement <text>
                            sign an internal review clearing a withheld report's LEAD rows
-  socair sign --key <key> --attestation <r.dsse.json> [--acceptance <a.dsse.json>] [--review <lr.dsse.json>]
+  socair sign --key <key> --attestation <r.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--acceptance <a.dsse.json> --acceptors <dir>] [--review <lr.dsse.json> --reviewers <dir>]
                            re-issue it as authorized with conditions
   socair verify <attestation> --trusted <key.pub|dir> [--artifact <path>]
                            verify an attestation, and that a file is its artifact
@@ -189,9 +191,9 @@ Usage:
                            sign the attestation's CycloneDX BOM (an inventory, not a promotion ticket)
   socair verify --bom <bom.dsse.json> --trusted <key.pub|dir> [--artifact <path>] [--cyclonedx <out.json>]
                            verify a signed BOM, and write the BOM it carries
-  socair attach <registry/repo:tag> --attestation <r.dsse.json> --key <key> --trusted <key.pub|dir>
+  socair attach <registry/repo:tag> --attestation <r.dsse.json> (--key <key> | --sigstore <private|public>) (--trusted <key.pub|dir> | --store <path>)
                            bind an attestation to an OCI model artifact and push it as a referrer (docs/oci.md)
-  socair verify <registry/repo:tag> --trusted <key.pub|dir>
+  socair verify <registry/repo:tag> (--trusted <key.pub|dir> | --sigstore-root <root.json> ... | --store <path>)
                            find and verify the attestations on an OCI model artifact
   socair airlock init <store>   create the store, staging, and activity log
   socair airlock pull      pull a file, or a whole repo at a pinned commit, into staging

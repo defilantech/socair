@@ -10,8 +10,8 @@ The rules are the code that decides what a check detects and how it grades:
 the check packages (`internal/checks/...`), including embedded data such as the
 reviewed-template allowlist, the parsers that feed them (`internal/gguf`,
 `internal/safetensors`, `internal/onnx`, `internal/openvino` with its embedded
-opset table, `internal/hdf5`, and `internal/keras` with the Keras class
-registry it embeds), and the tensor fingerprints the Tensor reference row
+opset table, `internal/hdf5`, `internal/keras` with the Keras class
+registry it embeds, and `internal/savedmodel`), and the tensor fingerprints the Tensor reference row
 compares (`internal/tensors`). Tests, test helpers, and
 testdata are not rules.
 

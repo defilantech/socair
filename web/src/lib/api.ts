@@ -35,6 +35,8 @@ export interface PromotionAuthorization {
 	conditions?: string;
 	accepted_surfaces?: string[];
 	accepted_by?: string;
+	accepted_at?: string;
+	acceptance_expires?: string;
 	/** The acceptor's signed acceptance (base64 DSSE envelope); absent means unsigned. */
 	acceptance?: string;
 	reviewed_document_hash?: string;
@@ -55,9 +57,17 @@ export interface Artifact {
 	sha256: string;
 	format: string;
 	size_bytes: number;
+	repo_url?: string;
+	commit_or_tag?: string;
+	commit_sha?: string;
+	publisher?: string;
+	publisher_signing_status?: string;
 	architecture?: string;
 	split?: string;
 	quant_declared?: string;
+	quant_observed?: string;
+	tokenizer_hash?: string;
+	chat_template_hash?: string;
 	files?: ArtifactFile[];
 	/** The license the artifact states. Identity, not a check. */
 	license?: License;
@@ -217,6 +227,26 @@ export interface Tier2 {
 
 export interface Document {
 	schema_version: string;
+	header?: {
+		document_id?: string;
+		issued_utc?: string;
+		template_version?: string;
+		document_hash?: string;
+		signer_key_id?: string;
+		rescan_due?: string;
+	};
+	issuer?: {
+		signed_by?: string;
+		authority?: string;
+	};
+	assurance_level?: {
+		level?: string;
+		label?: string;
+		what_it_is?: string;
+		what_it_means?: string;
+		what_it_does_not_mean?: string;
+		tier2_note?: string;
+	};
 	artifact: Artifact;
 	/** Always sent by the engine; optional here so hand-built fixtures stay small. */
 	scope?: Scope;
@@ -233,7 +263,13 @@ export interface Document {
 		untested_node_classes?: string[];
 		not_run?: { name: string; looks_for: string; reason: string }[];
 	};
-	verification: { artifact_sha256: string };
+	verification: {
+		artifact_sha256: string;
+		document_hash?: string;
+		signer_key_id?: string;
+		signing_method?: string;
+		rerun_instructions?: string;
+	};
 }
 
 export interface Health {

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/defilantech/socair/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/defilantech/socair/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/defilantech/socair/releases"><img alt="Release" src="https://img.shields.io/github/v/release/defilantech/socair?include_prereleases&label=release"></a>
+  <a href="https://github.com/defilantech/socair/releases"><img alt="Release" src="https://img.shields.io/github/v/release/defilantech/socair?label=release"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/defilantech/socair"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/defilantech/socair/badge"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-1F9E80"></a>
 </p>
@@ -46,10 +46,12 @@ Each check returns **PASS**, **FAIL**, **LEAD**, or **NOT_TESTED**:
   review outside Socair.
 - **NOT_TESTED** is an honest gap, with the reason named.
 
-A FAIL or a LEAD withholds promotion; no acceptance clears it, and Socair has
-no other path that does. A NOT_TESTED row withholds promotion until the input
-it needs is supplied and it passes, or a named person signs an acceptance of
-that gap. Nothing passes silently.
+A FAIL withholds promotion; nothing clears a FAIL. A LEAD withholds promotion
+until a named reviewer signs an internal review (`socair review` + `socair sign --review`,
+with a key distinct from the operator's and acceptor's), which re-issues the
+report as authorized with conditions (never PASS). A NOT_TESTED row withholds
+promotion until the input it needs is supplied and it passes, or a named person
+signs an acceptance of that gap. Nothing passes silently.
 
 | Check | Looks for |
 |---|---|
@@ -72,14 +74,17 @@ what it cannot see in its
 free of backdoors.
 
 **Tier 2** ([docs/tier2.md](docs/tier2.md)) is opt-in and runs the model on your
-own GPUs, through a probe helper, recording what ran, on which node class, and
-what it measured. A measurement can raise a LEAD, or a FAIL on deterministic
-evidence, which withholds promotion like any other; it can never authorize one,
-and finding nothing is not a PASS. Two Tier 2 checks run today: **trigger
-confirmation** runs the model with and without the text a chat template's
-hidden branch adds, and **refusal regression** compares its refusals with
-those of the base model its card declares. The other checks are on the
-[roadmap](docs/tier2.md#roadmap).
+own GPUs, through a probe helper (`tools/socair-probe`) in an isolated GPU
+sandbox ([docs/tier2-sandbox.md](docs/tier2-sandbox.md)), recording what ran, on
+which node class, and what it measured. A measurement can raise a LEAD, or a
+FAIL on deterministic evidence, which withholds promotion like any other; it can
+never authorize one, and finding nothing is not a PASS. Built-in and adapter
+suites include **trigger confirmation** (chat-template and tokenizer triggers),
+**refusal regression** (AdvBench + XSTest against the declared base),
+**quantization differential**, **serving-stack differential** (FloatDoor),
+**behavioral suites** (`lm-eval`, UK AISI `Inspect AI`, NVIDIA `Garak`), and an
+**experimental backdoor scanner** (advisory, LEAD-only, plus offline BAIT /
+Haystack wrappers).
 
 ## Quickstart
 
@@ -100,11 +105,11 @@ gh attestation verify "$(brew --prefix socair)/bin/socair" --repo defilantech/so
   --signer-workflow defilantech/socair/.github/workflows/release.yml
 ```
 
-Or download a release yourself. Releases are GitHub pre-releases for now. Each
+Or download a release yourself. Each release
 holds `socair` and the optional `socair-sigstore` helper for linux and darwin
 on amd64 and arm64, and for windows on amd64 (`.exe`), a `SHA256SUMS` file,
-and a build-provenance attestation for every binary; releases after v0.1.0-rc.3
-also hold an SBOM. Check the binary before you run it:
+an SBOM, and a build-provenance attestation for every binary. Check the binary
+before you run it:
 
 <!-- x-release-please-start-version -->
 ```
@@ -202,9 +207,11 @@ registry and check it there ([docs/oci.md](docs/oci.md)):
 ./socair verify registry.example/models/tiny:q4 --trusted operator.pub
 ```
 
-A cluster running Kyverno can then refuse a pod that names a model artifact
-without a binding from your key in a promotion state you accept, with the
-policies in [policies/kyverno](policies/kyverno);
+A cluster running Kyverno (offline Ed25519 `--key` bindings) or Sigstore
+`policy-controller` (keyless `--sigstore` bindings) can then refuse a pod that
+names a model artifact without a trusted binding in a promotion state you
+accept, with the policies in [policies/kyverno](policies/kyverno) and
+[policies/sigstore-policy-controller](policies/sigstore-policy-controller);
 [docs/admission.md](docs/admission.md) says which pod fields they read and
 what they do not check.
 
@@ -246,10 +253,10 @@ what they do not check.
 ## Open source
 
 Socair is open source under the Apache License 2.0, all of it: the engine and
-every check, the report format, signing and verification, the airlock, signed
-acceptances and feeds, the wizard and console, and the integrations. It is
-free, and every check stays here. The work still to come, including checks
-that run the model on your own GPUs, is built here in the open.
+every Tier 1 and Tier 2 check, the report format, signing and verification, the
+airlock, signed acceptances, internal LEAD reviews and feeds, the wizard and
+console, and the Kubernetes integrations. It is free, and every check stays
+here in the open.
 
 ## Documentation
 
@@ -258,13 +265,17 @@ that run the model on your own GPUs, is built here in the open.
 | [attestation-template.md](docs/attestation-template.md) | The attestation, section by section: the source of truth for what a report contains |
 | [report-schema/v1.json](docs/report-schema/v1.json) | The report's JSON schema |
 | [control-mapping.md](docs/control-mapping.md) | Which rows and features are evidence for which framework controls (MITRE ATLAS, OWASP LLM, NIST, AI supply-chain guidance), full or partial, and why |
-| [tier2.md](docs/tier2.md) | Tier 2, opt-in: measurements made by running the model, the node-class record, the probe-helper protocol, isolation, and the roadmap |
-| [airlock.md](docs/airlock.md) | The airlock: pull, ingest, promote, the trust policy, the log, the signed inventory export |
+| [tier2.md](docs/tier2.md) | Tier 2, opt-in: measurements made by running the model, the node-class record, the probe-helper protocol, and shipped suites |
+| [tier2-sandbox.md](docs/tier2-sandbox.md) | Hostile GPU sandbox for Tier 2 runs: restricted PSS, zero egress, dedicated GPU pool, standalone Job and Argo WorkflowTemplate |
+| [airlock.md](docs/airlock.md) | The airlock: pull, ingest, promote, convert, recheck, the trust policy, the log, the signed inventory export |
+| [hub-endpoint.md](docs/hub-endpoint.md), [oci-endpoint.md](docs/oci-endpoint.md) | Read-only Hugging Face Hub API (`serve-hub`) and OCI Distribution v1.1 + Referrers (`serve-oci`) clean-store endpoints |
+| [sigstore-signing.md](docs/sigstore-signing.md) | Optional keyless Sigstore signing (`--sigstore <private\|public>`) and identity trust alongside offline Ed25519 keys |
+| [tensors.md](docs/tensors.md), [derivation.md](docs/derivation.md) | Per-tensor fingerprinting, spectral lineage, merge checks, and pickle-to-safetensors derivation records |
 | [onnx.md](docs/onnx.md) | ONNX models: what the structure and inventory rows read, external data, operator domains, and what is not covered |
 | [openvino.md](docs/openvino.md) | OpenVINO IR models: what the structure and inventory rows read of the `.xml` and its `.bin`, operations and extensions, the pickle row, and what is not covered |
 | [keras.md](docs/keras.md) | Keras models (`.h5`, `tf_model.h5`, `.keras`): the HDF5 reader, the layout and archive rules, code in the config, and what is not covered |
-| [oci.md](docs/oci.md) | Attestations on OCI model artifacts: attach and verify, the binding to the manifest digest, which layouts are matched, cosign and Kyverno |
-| [admission.md](docs/admission.md) | Kyverno policies that refuse a model pod without an authorized binding: what they check and what they do not, KServe, image volumes, the policy-controller gap |
+| [oci.md](docs/oci.md) | Attestations on OCI model artifacts: attach and verify (offline Ed25519 and keyless Sigstore), the binding to the manifest digest, cosign, Kyverno, and `policy-controller` |
+| [admission.md](docs/admission.md) | Kyverno and Sigstore `policy-controller` policies that refuse a model pod without an authorized binding: what they check and what they do not, KServe, and image volumes |
 | [intake-host.md](docs/intake-host.md) | Running Socair as the model intake host for an on-prem GPU cluster |
 | [preview.md](docs/preview.md) | The browser preview at socair.ai/try: the checks on a Hugging Face model's headers before you download it, and what a preview is not |
 | [kubernetes.md](docs/kubernetes.md) | The Helm chart: the airlock and the wizard in a cluster, who can reach them, and handing promoted models to LLMKube |
