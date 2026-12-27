@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/defilantech/socair/internal/acceptance"
 	"github.com/defilantech/socair/internal/attest"
 	"github.com/defilantech/socair/internal/registry"
 	"github.com/defilantech/socair/internal/report"
@@ -21,13 +22,21 @@ type AttachOptions struct {
 	// bundle via socair-sigstore (for Sigstore policy-controller and keyless
 	// Kyverno admission policies). Mutually exclusive with Key.
 	Sigstore *attest.SigstoreSignOptions
+	// SigstoreVerify verifies a keyless Sigstore-signed input attestation
+	// when envelope is a Sigstore v0.3 bundle.
+	SigstoreVerify *attest.SigstoreVerifyOptions
 	// Trusted are the keys the attestation must verify against, and Names
 	// the issuer names the trust list gives them.
 	Trusted attest.Keyring
 	Names   attest.Names
 	// Acceptors verify a conditional attestation's signed acceptance. A
-	// conditional attestation is attached only when it verifies.
+	// conditional attestation with NOT_TESTED rows is attached only when it
+	// verifies.
 	Acceptors attest.Keyring
+	// Reviewers verify a conditional attestation's signed internal LEAD
+	// review. A conditional attestation with LEAD rows is attached only when
+	// it verifies.
+	Reviewers attest.Keyring
 	// Map sets the model root an image's tar layers are mapped under
 	// (DefaultModelRoot when empty) and the mapping's bounds.
 	Map MapOptions
@@ -73,7 +82,16 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 	if o.Now != nil {
 		now = o.Now
 	}
-	v, err := attest.Verify(envelope, o.Trusted)
+	var v *attest.Verified
+	var err error
+	if attest.IsSigstoreBundle(envelope) {
+		if o.SigstoreVerify == nil {
+			return nil, fmt.Errorf("%w: the input attestation is a Sigstore bundle; pass Sigstore trust options (--sigstore-root and --sigstore-identities/--sigstore-issuer+--sigstore-subject, or --store)", attest.ErrVerify)
+		}
+		v, err = attest.VerifySigstore(envelope, *o.SigstoreVerify)
+	} else {
+		v, err = attest.Verify(envelope, o.Trusted)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -84,16 +102,45 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 	pa := v.Document.PromotionAuthorization
 	if pa.State == report.StateAuthorizedWithConditions {
 		// The binding states the promotion state an admission policy reads.
-		// A conditional state is stated only when its acceptance is the
-		// acceptor's signed one and holds, as the airlock requires.
-		if !pa.Signed() {
-			return nil, fmt.Errorf("the attestation is authorized_with_conditions on an unsigned acceptance (named at scan time); re-issue it with a signed acceptance (socair accept, socair sign --acceptance) before attaching")
+		// A conditional state is stated only when its acceptance (for
+		// NOT_TESTED rows) and/or internal LEAD review (for LEAD rows) are
+		// signed, distinct from the operator and each other, and hold now.
+		hasNotTested, hasLead := false, false
+		for _, c := range v.Document.Checks {
+			if c.Status == report.StatusNotTested {
+				hasNotTested = true
+			}
+			if c.Status == report.StatusLead {
+				hasLead = true
+			}
 		}
-		if len(o.Acceptors) == 0 {
-			return nil, errors.New("the attestation is authorized_with_conditions: pass --acceptors <key.pub|dir> (or --store) so its signed acceptance is verified before it is attached")
+		var acc *acceptance.Acceptance
+		if hasNotTested || len(pa.AcceptedSurfaces) > 0 || pa.Signed() {
+			if !pa.Signed() {
+				return nil, fmt.Errorf("the attestation is authorized_with_conditions on an unsigned acceptance (named at scan time); re-issue it with a signed acceptance (socair accept, socair sign --acceptance) before attaching")
+			}
+			if len(o.Acceptors) == 0 {
+				return nil, errors.New("the attestation is authorized_with_conditions: pass --acceptors <key.pub|dir> (or --store) so its signed acceptance is verified before it is attached")
+			}
+			acc, err = attest.VerifyAcceptance(v, o.Acceptors, now())
+			if err != nil {
+				return nil, fmt.Errorf("%w: acceptance: %v", attest.ErrVerify, err)
+			}
 		}
-		if _, err := attest.VerifyAcceptance(v, o.Acceptors, now()); err != nil {
-			return nil, fmt.Errorf("%w: acceptance: %v", attest.ErrVerify, err)
+		if hasLead || pa.HasLeadReview() || len(pa.ReviewedLeads) > 0 {
+			if !pa.HasLeadReview() {
+				return nil, fmt.Errorf("the attestation is authorized_with_conditions with LEAD row(s) and no signed LEAD review; re-issue it with a signed review (socair review, socair sign --review) before attaching")
+			}
+			if len(o.Reviewers) == 0 {
+				return nil, errors.New("the attestation is authorized_with_conditions on a LEAD review: pass --reviewers <key.pub|dir> (or --store) so its signed LEAD review is verified before it is attached")
+			}
+			lr, err := attest.VerifyLeadReview(v, o.Reviewers, now())
+			if err != nil {
+				return nil, fmt.Errorf("%w: LEAD review: %v", attest.ErrVerify, err)
+			}
+			if acc != nil && lr.KeyID == acc.KeyID {
+				return nil, fmt.Errorf("%w: LEAD review is signed by the same key as the acceptance; reviewer and acceptor keys must be distinct", attest.ErrVerify)
+			}
 		}
 	}
 
@@ -127,11 +174,13 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 			DocumentID: d.Header.DocumentID, DocumentHash: d.Verification.DocumentHash, IssuedUTC: d.Header.IssuedUTC,
 			SignerKeyID: v.KeyID, Issuer: issuer, CheckSetVersion: d.Scope.CheckSetVersion,
 			PromotionState: pa.State, AcceptedBy: pa.AcceptedBy, AcceptedSurfaces: pa.AcceptedSurfaces, AcceptanceExpires: pa.AcceptanceExpires,
+			ReviewedBy: pa.ReviewedBy, ReviewedLeads: pa.ReviewedLeads, ReviewExpires: pa.ReviewExpires,
 		},
 		BoundUTC:    now().UTC().Format(time.RFC3339),
 		ToolVersion: o.ToolVersion,
 	}
-	var bindingEnv []byte
+	var bindingLayer []byte
+	var bindingMediaType string
 	var keylessBundle []byte
 	var signerIdentity string
 	if o.Sigstore != nil {
@@ -149,28 +198,38 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 		if err != nil {
 			return nil, err
 		}
-		bindingEnv, err = extractBundleDSSE(keylessBundle)
-		if err != nil {
-			return nil, fmt.Errorf("extract DSSE envelope from Sigstore bundle: %w", err)
+		if _, err := extractBundleDSSE(keylessBundle); err != nil {
+			return nil, fmt.Errorf("invalid DSSE envelope in Sigstore bundle: %w", err)
 		}
+		// Store the complete Sigstore v0.3 bundle (certificate + tlog + DSSE)
+		// in the Socair referrer so `socair verify <oci-ref>` can verify it
+		// directly without stripping verification material.
+		bindingLayer = keylessBundle
+		bindingMediaType = BundleMediaType
 	} else {
 		var err error
-		bindingEnv, err = SignBinding(b, o.Key)
+		bindingLayer, err = SignBinding(b, o.Key)
 		if err != nil {
 			return nil, err
 		}
+		bindingMediaType = EnvelopeMediaType
 	}
 
+	attMediaType := EnvelopeMediaType
+	if attest.IsSigstoreBundle(envelope) {
+		attMediaType = BundleMediaType
+	}
 	var layers []registry.Descriptor
 	for _, part := range []struct {
 		raw  []byte
+		mt   string
 		pred string
-	}{{bindingEnv, BindingPredicateType}, {envelope, attest.PredicateType}} {
+	}{{bindingLayer, bindingMediaType, BindingPredicateType}, {envelope, attMediaType, attest.PredicateType}} {
 		desc, err := repo.PushBlob(ctx, part.raw)
 		if err != nil {
 			return nil, err
 		}
-		desc.MediaType = EnvelopeMediaType
+		desc.MediaType = part.mt
 		desc.Annotations = map[string]string{AnnotationPredicateType: part.pred}
 		layers = append(layers, desc)
 	}
@@ -194,7 +253,7 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 	if keylessBundle != nil {
 		bundle, bundleVia, err = pushRawBundle(ctx, repo, keylessBundle, subject, b.BoundUTC)
 	} else {
-		bundle, bundleVia, err = pushBundle(ctx, repo, bindingEnv, subject, b.BoundUTC)
+		bundle, bundleVia, err = pushBundle(ctx, repo, bindingLayer, subject, b.BoundUTC)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the Socair referrer %s was pushed, but its Sigstore bundle copy was not: %w", desc.Digest, err)

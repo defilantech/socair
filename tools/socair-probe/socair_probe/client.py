@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -17,10 +18,31 @@ from typing import Any
 from .protocol import Decoding
 
 _MAX_BODY = 4 << 20
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,255}$")
 
 
 class EngineError(Exception):
     """The endpoint did not answer as an OpenAI-compatible engine."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so a hostile endpoint cannot trigger SSRF or
+    exfiltrate SOCAIR_PROBE_API_KEY to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise EngineError(f"endpoint attempted HTTP {code} redirect, which is refused")
+
+
+def validate_model_id(model_id: str) -> str:
+    """Validate a model id returned by /v1/models or SOCAIR_PROBE_MODEL before
+    passing it to external CLI wrappers (prevents --model_args kwarg injection
+    or leading-flag argument confusion)."""
+    mid = (model_id or "").strip()
+    if not _MODEL_ID_RE.match(mid):
+        raise EngineError(
+            f"invalid model id {mid!r}: must start with alphanumeric and contain only [A-Za-z0-9_./:@-] (no commas, whitespace, '=', or leading '-')"
+        )
+    return mid
 
 
 @dataclass(frozen=True)
@@ -36,7 +58,7 @@ class Engine:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.api_key = os.environ.get("SOCAIR_PROBE_API_KEY") or None
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._logprobs = True
         self._chat_logprobs = True
         self._models: list[dict[str, Any]] | None = None

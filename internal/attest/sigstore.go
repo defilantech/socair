@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/defilantech/socair/internal/hostpath"
 	"github.com/defilantech/socair/internal/report"
 )
 
@@ -27,9 +28,10 @@ const (
 	// SigstoreModePrivate signs with a customer-run Fulcio and Rekor/TSA.
 	SigstoreModePrivate = "private"
 
-	sigstoreBundlePrefix = "application/vnd.dev.sigstore.bundle."
-	sigstoreMaxAnswer    = 16 << 20
-	sigstoreTimeout      = 2 * time.Minute
+	sigstoreBundlePrefix  = "application/vnd.dev.sigstore.bundle."
+	sigstoreBundleV03Type = "application/vnd.dev.sigstore.bundle.v0.3+json"
+	sigstoreMaxAnswer     = 16 << 20
+	sigstoreTimeout       = 2 * time.Minute
 )
 
 // SigstoreIdentity is one OIDC issuer + certificate subject identity accepted
@@ -203,7 +205,7 @@ func SignStatementSigstore(payload []byte, opts SigstoreSignOptions) ([]byte, st
 		return nil, "", errors.New("sigstore signing requires the socair-sigstore helper binary; build tools/socair-sigstore and set SOCAIR_SIGSTORE_VERIFIER (or pass --sigstore-bin)")
 	}
 	if fi, err := os.Stat(helper); err != nil || fi.IsDir() {
-		return nil, "", fmt.Errorf("sigstore helper %q is not a readable file", helper)
+		return nil, "", fmt.Errorf("sigstore helper %q is not a readable file", filepath.Base(helper))
 	}
 
 	token := strings.TrimSpace(opts.OIDCToken)
@@ -244,7 +246,7 @@ func SignStatementSigstore(payload []byte, opts SigstoreSignOptions) ([]byte, st
 		return nil, "", err
 	}
 
-	out, err := runSigstoreHelper(helper, reqBytes, true)
+	out, err := runSigstoreHelper(helper, rootAbs, reqBytes, true)
 	if err != nil {
 		return nil, "", fmt.Errorf("sigstore sign: %w", err)
 	}
@@ -258,6 +260,26 @@ func SignStatementSigstore(payload []byte, opts SigstoreSignOptions) ([]byte, st
 	bundleBytes, err := base64.StdEncoding.DecodeString(resp.Bundle)
 	if err != nil || !IsSigstoreBundle(bundleBytes) {
 		return nil, "", errors.New("sigstore helper did not return a valid Sigstore DSSE bundle")
+	}
+	var chk struct {
+		MediaType    string `json:"mediaType"`
+		DSSEEnvelope *struct {
+			PayloadType string `json:"payloadType"`
+			Payload     string `json:"payload"`
+		} `json:"dsseEnvelope"`
+	}
+	if err := json.Unmarshal(bundleBytes, &chk); err != nil || chk.DSSEEnvelope == nil {
+		return nil, "", errors.New("sigstore helper returned a bundle without dsseEnvelope")
+	}
+	if chk.MediaType != sigstoreBundleV03Type {
+		return nil, "", fmt.Errorf("sigstore helper returned bundle mediaType %q, want %q", chk.MediaType, sigstoreBundleV03Type)
+	}
+	if chk.DSSEEnvelope.PayloadType != PayloadType {
+		return nil, "", fmt.Errorf("sigstore helper returned DSSE payloadType %q, want %q", chk.DSSEEnvelope.PayloadType, PayloadType)
+	}
+	gotPayload, err := base64.StdEncoding.DecodeString(chk.DSSEEnvelope.Payload)
+	if err != nil || !bytes.Equal(gotPayload, payload) {
+		return nil, "", errors.New("sigstore helper returned a bundle whose DSSE payload does not match the statement handed to it")
 	}
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, bundleBytes, "", "  ") == nil {
@@ -343,39 +365,35 @@ type SigstoreVerifyOptions struct {
 	AllowNoTlog bool
 }
 
-// VerifySigstore verifies a Sigstore bundle carrying a Socair attestation
-// against opts.TrustedRoot and opts.Identities via socair-sigstore, then
-// independently parses and validates the Socair in-toto Statement and
-// report.Document from the same bundle bytes.
-func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
-	if v := bareReport(raw); v != "" {
-		return nil, verifyErr("this is an unsigned report (%s), not a signed attestation", v)
-	}
+// VerifyStatementSigstore verifies a Sigstore DSSE bundle against
+// opts.TrustedRoot and opts.Identities via socair-sigstore, and returns the
+// verified in-toto Statement payload bytes and Fulcio signer identity.
+func VerifyStatementSigstore(raw []byte, opts SigstoreVerifyOptions) ([]byte, string, error) {
 	if !IsSigstoreBundle(raw) {
-		return nil, verifyErr("input is not a Sigstore DSSE bundle")
+		return nil, "", verifyErr("input is not a Sigstore DSSE bundle")
 	}
 	helper := strings.TrimSpace(opts.HelperBin)
 	if helper == "" {
 		helper = DefaultSigstoreHelper()
 	}
 	if helper == "" {
-		return nil, verifyErr("verifying a Sigstore bundle requires the socair-sigstore helper binary (set SOCAIR_SIGSTORE_VERIFIER or pass --sigstore-bin)")
+		return nil, "", verifyErr("verifying a Sigstore bundle requires the socair-sigstore helper binary (set SOCAIR_SIGSTORE_VERIFIER or pass --sigstore-bin)")
 	}
 	if fi, err := os.Stat(helper); err != nil || fi.IsDir() {
-		return nil, verifyErr("sigstore verifier %q is not a readable file", helper)
+		return nil, "", verifyErr("sigstore verifier %q is not a readable file", filepath.Base(helper))
 	}
 	if strings.TrimSpace(opts.TrustedRoot) == "" {
-		return nil, verifyErr("verifying a Sigstore bundle requires a trusted root (--sigstore-root or SOCAIR_SIGSTORE_TRUSTED_ROOT)")
+		return nil, "", verifyErr("verifying a Sigstore bundle requires a trusted root (--sigstore-root or SOCAIR_SIGSTORE_TRUSTED_ROOT)")
 	}
 	if len(opts.Identities) == 0 {
-		return nil, verifyErr("verifying a Sigstore bundle requires at least one trusted identity")
+		return nil, "", verifyErr("verifying a Sigstore bundle requires at least one trusted identity")
 	}
 	rootAbs, err := filepath.Abs(opts.TrustedRoot)
 	if err != nil {
-		return nil, verifyErr("trusted root path: %v", err)
+		return nil, "", verifyErr("trusted root path: %v", hostpath.Reason(err))
 	}
 	if b, err := os.ReadFile(rootAbs); err != nil || !json.Valid(b) {
-		return nil, verifyErr("trusted root %q is not readable JSON", opts.TrustedRoot)
+		return nil, "", verifyErr("trusted root %q is not readable JSON", filepath.Base(opts.TrustedRoot))
 	}
 
 	requireTlog := !opts.AllowNoTlog
@@ -387,12 +405,12 @@ func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
 		"require_tlog": requireTlog,
 	})
 	if err != nil {
-		return nil, verifyErr("encode verify request: %v", err)
+		return nil, "", verifyErr("encode verify request: %v", err)
 	}
 
-	out, err := runSigstoreHelper(helper, reqBytes, false)
+	out, err := runSigstoreHelper(helper, rootAbs, reqBytes, false)
 	if err != nil {
-		return nil, verifyErr("sigstore verification failed: %v", err)
+		return nil, "", verifyErr("sigstore verification failed: %v", err)
 	}
 	var verdict struct {
 		State  string `json:"state"`
@@ -400,20 +418,20 @@ func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
 		Detail string `json:"detail"`
 	}
 	if err := json.Unmarshal(out, &verdict); err != nil {
-		return nil, verifyErr("sigstore verifier returned an unreadable verdict")
+		return nil, "", verifyErr("sigstore verifier returned an unreadable verdict")
 	}
 	if verdict.State != "verified" {
 		if verdict.Signer != "" && verdict.Detail != "" {
-			return nil, verifyErr("sigstore bundle %s for %s: %s", verdict.State, verdict.Signer, verdict.Detail)
+			return nil, "", verifyErr("sigstore bundle %s for %s: %s", verdict.State, verdict.Signer, verdict.Detail)
 		}
 		if verdict.Detail != "" {
-			return nil, verifyErr("sigstore bundle %s: %s", verdict.State, verdict.Detail)
+			return nil, "", verifyErr("sigstore bundle %s: %s", verdict.State, verdict.Detail)
 		}
-		return nil, verifyErr("sigstore bundle %s", verdict.State)
+		return nil, "", verifyErr("sigstore bundle %s", verdict.State)
 	}
 
-	// Independently decode and validate the signed in-toto Statement and
-	// Socair report from the exact same bundle bytes verified above.
+	// Independently decode the signed DSSE payload from the exact same bundle
+	// bytes verified above.
 	var b struct {
 		DSSEEnvelope *struct {
 			PayloadType string `json:"payloadType"`
@@ -421,14 +439,29 @@ func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
 		} `json:"dsseEnvelope"`
 	}
 	if err := json.Unmarshal(raw, &b); err != nil || b.DSSEEnvelope == nil {
-		return nil, verifyErr("bundle lacks dsseEnvelope")
+		return nil, "", verifyErr("bundle lacks dsseEnvelope")
 	}
 	if b.DSSEEnvelope.PayloadType != PayloadType {
-		return nil, verifyErr("unexpected DSSE payloadType %q, want %q", b.DSSEEnvelope.PayloadType, PayloadType)
+		return nil, "", verifyErr("unexpected DSSE payloadType %q, want %q", b.DSSEEnvelope.PayloadType, PayloadType)
 	}
 	payloadBytes, err := base64.StdEncoding.DecodeString(b.DSSEEnvelope.Payload)
 	if err != nil {
-		return nil, verifyErr("invalid base64 DSSE payload: %v", err)
+		return nil, "", verifyErr("invalid base64 DSSE payload: %v", err)
+	}
+	return payloadBytes, verdict.Signer, nil
+}
+
+// VerifySigstore verifies a Sigstore bundle carrying a Socair attestation
+// against opts.TrustedRoot and opts.Identities via socair-sigstore, then
+// independently parses and validates the Socair in-toto Statement and
+// report.Document from the same bundle bytes.
+func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
+	if v := bareReport(raw); v != "" {
+		return nil, verifyErr("this is an unsigned report (%s), not a signed attestation", v)
+	}
+	payloadBytes, signer, err := VerifyStatementSigstore(raw, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	var st struct {
@@ -483,7 +516,6 @@ func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
 	if problems := report.Validate(&d); len(problems) != 0 {
 		return nil, verifyErr("document does not validate: %v", problems)
 	}
-	signer := verdict.Signer
 	return &Verified{
 		Document:       d,
 		KeyID:          "sigstore:" + signer,
@@ -493,15 +525,16 @@ func VerifySigstore(raw []byte, opts SigstoreVerifyOptions) (*Verified, error) {
 	}, nil
 }
 
-func runSigstoreHelper(bin string, req []byte, allowNetworkEnv bool) ([]byte, error) {
+func runSigstoreHelper(bin, rootAbs string, req []byte, allowNetworkEnv bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), sigstoreTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin)
-	cmd.Env = helperEnv(allowNetworkEnv)
+	env := helperEnv(allowNetworkEnv)
+	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(req)
 	var stdout limitedBuf
 	stdout.max = sigstoreMaxAnswer
-	var stderr bytes.Buffer
+	var stderr hostpath.Stderr
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 2 * time.Second
@@ -510,14 +543,18 @@ func runSigstoreHelper(bin string, req []byte, allowNetworkEnv bool) ([]byte, er
 		return nil, fmt.Errorf("helper output exceeded %d bytes", sigstoreMaxAnswer)
 	}
 	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 400 {
-			msg = msg[len(msg)-400:]
+		var names hostpath.Names
+		names.Base(bin)
+		names.Base(filepath.Dir(bin))
+		if rootAbs != "" {
+			names.Base(rootAbs)
 		}
+		names.Env(env)
+		msg := stderr.Quote(&names, 400)
 		if msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
+			return nil, fmt.Errorf("%s: %s", hostpath.Reason(err), msg)
 		}
-		return nil, err
+		return nil, errors.New(hostpath.Reason(err))
 	}
 	return stdout.buf.Bytes(), nil
 }
@@ -595,6 +632,9 @@ func fetchAmbientOIDCToken() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid ACTIONS_ID_TOKEN_REQUEST_URL: %w", err)
 	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", fmt.Errorf("ACTIONS_ID_TOKEN_REQUEST_URL must use https (got %q)", u.Scheme)
+	}
 	q := u.Query()
 	q.Set("audience", "sigstore")
 	u.RawQuery = q.Encode()
@@ -603,7 +643,12 @@ func fetchAmbientOIDCToken() (string, error) {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirects are not permitted when fetching ambient OIDC token")
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch ambient OIDC token: %w", err)

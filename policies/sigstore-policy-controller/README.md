@@ -17,8 +17,8 @@ socair attach registry.example/models/tiny@sha256:<manifest> \
 
 | Policy | Admits promotion state |
 |---|---|
-| `socair-model-authorized.yaml` | `authorized` only |
-| `socair-model-authorized-with-conditions.yaml` | `authorized`, or `authorized_with_conditions` with a valid RFC 3339 `acceptance_expires` |
+| `socair-model-authorized.yaml` | `authorized` only (allowlists `artifact.match` `"file"` or `"model-directory"`) |
+| `socair-model-authorized-with-conditions.yaml` | `authorized`, or `authorized_with_conditions` with wall-clock unexpired `acceptance_expires` and/or `review_expires` via Rego (`type: rego`) |
 
 ## Important Notes
 

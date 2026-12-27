@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	attachUsage    = "usage: socair attach <registry/repository:tag|@sha256:digest> --attestation <r.dsse.json> (--key <operator.key> | --sigstore <private|public>) (--trusted <key.pub|dir> | --store <path>) [--acceptors <key.pub|dir>] [--model-root <dir>]"
-	ociVerifyUsage = "usage: socair verify <registry/repository:tag|@sha256:digest> (--trusted <key.pub|dir> | --store <path>) [--acceptors <key.pub|dir>]"
+	attachUsage    = "usage: socair attach <registry/repository:tag|@sha256:digest> --attestation <r.dsse.json> (--key <operator.key> | --sigstore <private|public>) (--trusted <key.pub|dir> | --store <path>) [--acceptors <key.pub|dir>] [--reviewers <key.pub|dir>] [--model-root <dir>]"
+	ociVerifyUsage = "usage: socair verify <registry/repository:tag|@sha256:digest> (--trusted <key.pub|dir> | --sigstore-root <trusted_root.json> ... | --store <path>) [--acceptors <key.pub|dir>] [--reviewers <key.pub|dir>]"
 )
 
 // isOCIRef reports whether verify's argument names an OCI artifact rather
@@ -62,11 +62,53 @@ func acceptorKeys(fs *flagSet) (attest.Keyring, error) {
 	return trustedFor(fs, "acceptors", (*airlock.Store).AcceptorKeys)
 }
 
+// reviewerKeys loads reviewer keys when they were named, or nil.
+func reviewerKeys(fs *flagSet) (attest.Keyring, error) {
+	if fs.val("reviewers") == "" && fs.val("store") == "" {
+		return nil, nil
+	}
+	return trustedFor(fs, "reviewers", (*airlock.Store).ReviewerKeys)
+}
+
+// optionalSigstoreVerifyOpts loads Sigstore verification options when any
+// --sigstore-* flag is set or the store carries Sigstore identity trust.
+func optionalSigstoreVerifyOpts(fs *flagSet) (*attest.SigstoreVerifyOptions, error) {
+	hasFlags := fs.val("sigstore-root") != "" || fs.val("sigstore-identities") != "" ||
+		fs.val("sigstore-issuer") != "" || fs.val("sigstore-subject") != ""
+	if hasFlags {
+		opts, err := sigstoreVerifyOpts(fs)
+		if err != nil {
+			return nil, err
+		}
+		return &opts, nil
+	}
+	if fs.val("store") != "" {
+		s, err := airlock.Open(fs.val("store"))
+		if err != nil {
+			return nil, err
+		}
+		opts, ok, err := s.SigstoreTrust()
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if v := fs.val("sigstore-bin"); v != "" {
+				opts.HelperBin = v
+			}
+			if fs.val("allow-no-tlog") == "true" {
+				opts.AllowNoTlog = true
+			}
+			return &opts, nil
+		}
+	}
+	return nil, nil
+}
+
 // attachCmd binds a signed attestation to an OCI artifact and pushes both as
 // a referrer.
 func attachCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptors", "attestation", "fulcio-url", "key", "model-root", "oidc-token", "rekor-url", "sigstore", "sigstore-bin", "skip-tlog", "store", "trusted", "trusted-root", "tsa-url"); err != nil {
+	if err := fs.allow("acceptors", "allow-no-tlog", "attestation", "fulcio-url", "key", "model-root", "oidc-token", "rekor-url", "reviewers", "sigstore", "sigstore-bin", "sigstore-identities", "sigstore-issuer", "sigstore-root", "sigstore-subject", "skip-tlog", "store", "trusted", "trusted-root", "tsa-url"); err != nil {
 		return err
 	}
 	sigstoreMode := fs.val("sigstore")
@@ -122,11 +164,25 @@ func attachCmd(args []string) error {
 			return err
 		}
 	}
-	ring, names, err := signerKeys(fs)
+	sigVerifyOpts, err := optionalSigstoreVerifyOpts(fs)
 	if err != nil {
 		return err
 	}
+	var ring attest.Keyring
+	var names attest.Names
+	if !attest.IsSigstoreBundle(env) {
+		ring, names, err = signerKeys(fs)
+		if err != nil {
+			return err
+		}
+	} else if fs.val("trusted") != "" || fs.val("store") != "" {
+		ring, names, _ = signerKeys(fs)
+	}
 	acceptors, err := acceptorKeys(fs)
+	if err != nil {
+		return err
+	}
+	reviewers, err := reviewerKeys(fs)
 	if err != nil {
 		return err
 	}
@@ -139,7 +195,7 @@ func attachCmd(args []string) error {
 		return errors.New("--model-root needs a directory, such as models (KServe's)")
 	}
 	a, err := ociattest.Attach(context.Background(), c, ref, env, ociattest.AttachOptions{
-		Key: k, Sigstore: sigOpts, Trusted: ring, Names: names, Acceptors: acceptors, ToolVersion: "socair " + engine.Version,
+		Key: k, Sigstore: sigOpts, SigstoreVerify: sigVerifyOpts, Trusted: ring, Names: names, Acceptors: acceptors, Reviewers: reviewers, ToolVersion: "socair " + engine.Version,
 		Map: ociattest.MapOptions{ModelRoot: root},
 	})
 	if err != nil {
@@ -218,11 +274,25 @@ func ociVerifyCmd(fs *flagSet) error {
 	if err != nil {
 		return err
 	}
-	ring, names, err := signerKeys(fs)
+	sigOpts, err := optionalSigstoreVerifyOpts(fs)
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, ociVerifyUsage)
+		return err
+	}
+	var ring attest.Keyring
+	var names attest.Names
+	if fs.val("trusted") != "" || fs.val("store") != "" {
+		ring, names, err = signerKeys(fs)
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, ociVerifyUsage)
+		}
+	} else if sigOpts == nil {
+		return fmt.Errorf("pass --trusted <key.pub|dir>, --sigstore-root <trusted_root.json> with trusted identities, or --store <path>\n%s", ociVerifyUsage)
 	}
 	acceptors, err := acceptorKeys(fs)
+	if err != nil {
+		return err
+	}
+	reviewers, err := reviewerKeys(fs)
 	if err != nil {
 		return err
 	}
@@ -230,14 +300,16 @@ func ociVerifyCmd(fs *flagSet) error {
 	if err != nil {
 		return err
 	}
-	res, err := ociattest.Verify(context.Background(), c, ref, ociattest.VerifyOptions{Trusted: ring, Names: names, Acceptors: acceptors})
+	res, err := ociattest.Verify(context.Background(), c, ref, ociattest.VerifyOptions{
+		Trusted: ring, Names: names, Sigstore: sigOpts, Acceptors: acceptors, Reviewers: reviewers,
+	})
 	if res != nil {
-		printVerified(os.Stdout, res, acceptors != nil)
+		printVerified(os.Stdout, res, acceptors != nil, reviewers != nil)
 	}
 	return err
 }
 
-func printVerified(w io.Writer, res *ociattest.Result, acceptorsGiven bool) {
+func printVerified(w io.Writer, res *ociattest.Result, acceptorsGiven, reviewersGiven bool) {
 	n := len(res.Verified())
 	fmt.Fprintf(w, "%s: %d of %d Socair attestation(s) verified (referrers listed via the %s)\n", res.Ref, n, len(res.Found), res.Via)
 	for _, f := range res.Found {
@@ -251,7 +323,11 @@ func printVerified(w io.Writer, res *ociattest.Result, acceptorsGiven bool) {
 			how = "claimed: your trust list does not name this key"
 		}
 		fmt.Fprintf(w, "  verified: referrer %s\n", f.Referrer.Digest)
-		fmt.Fprintf(w, "    binding signed by key %s at %s, for this manifest digest\n", attest.ShortID(b.KeyID), b.BoundUTC)
+		if b.SignerIdentity != "" {
+			fmt.Fprintf(w, "    binding signed via Sigstore keyless as %s at %s, for this manifest digest\n", b.SignerIdentity, b.BoundUTC)
+		} else {
+			fmt.Fprintf(w, "    binding signed by key %s at %s, for this manifest digest\n", attest.ShortID(b.KeyID), b.BoundUTC)
+		}
 		fmt.Fprintf(w, "    attestation issued by %s (%s), signed by key %s\n", f.Issuer, how, attest.ShortID(f.Attestation.KeyID))
 		fmt.Fprintf(w, "    artifact sha256:%s (%s): %s\n", f.Attestation.SHA256, d.Artifact.FileName, describeMatch(f.Match.Kind, f.Match.ModelRoot, f.Match.Layers))
 		if f.Match.Kind == ociattest.MatchModelRoot {
@@ -259,13 +335,23 @@ func printVerified(w io.Writer, res *ociattest.Result, acceptorsGiven bool) {
 		}
 		fmt.Fprintf(w, "    promotion %s, %d check(s), document %s\n", d.PromotionAuthorization.State, len(d.Checks), d.Verification.DocumentHash)
 		if pa := d.PromotionAuthorization; pa.State == "authorized_with_conditions" {
-			switch {
-			case f.Acceptance != nil:
-				fmt.Fprintf(w, "    acceptance verified: %s, acceptor key %s, until %s, of %s\n", f.Acceptance.AcceptedBy, attest.ShortID(f.Acceptance.KeyID), f.Acceptance.Expires, strings.Join(f.Acceptance.AcceptedSurfaces, ", "))
-			case !pa.Signed():
-				fmt.Fprintf(w, "    acceptance by %s is UNSIGNED (named at scan time)\n", pa.AcceptedBy)
-			case !acceptorsGiven:
-				fmt.Fprintf(w, "    acceptance by %s is signed; pass --acceptors <key.pub|dir> to verify it\n", pa.AcceptedBy)
+			if len(pa.AcceptedSurfaces) > 0 || pa.Signed() {
+				switch {
+				case f.Acceptance != nil:
+					fmt.Fprintf(w, "    acceptance verified: %s, acceptor key %s, until %s, of %s\n", f.Acceptance.AcceptedBy, attest.ShortID(f.Acceptance.KeyID), f.Acceptance.Expires, strings.Join(f.Acceptance.AcceptedSurfaces, ", "))
+				case !pa.Signed():
+					fmt.Fprintf(w, "    acceptance by %s is UNSIGNED (named at scan time)\n", pa.AcceptedBy)
+				case !acceptorsGiven:
+					fmt.Fprintf(w, "    acceptance by %s is signed; pass --acceptors <key.pub|dir> to verify it\n", pa.AcceptedBy)
+				}
+			}
+			if len(pa.ReviewedLeads) > 0 || pa.HasLeadReview() {
+				switch {
+				case f.LeadReview != nil:
+					fmt.Fprintf(w, "    LEAD review verified: %s, reviewer key %s, until %s, of %s\n", f.LeadReview.ReviewedBy, attest.ShortID(f.LeadReview.KeyID), f.LeadReview.Expires, strings.Join(f.LeadReview.ReviewedLeads, ", "))
+				case !reviewersGiven:
+					fmt.Fprintf(w, "    LEAD review by %s is signed; pass --reviewers <key.pub|dir> to verify it\n", pa.ReviewedBy)
+				}
 			}
 		}
 		if f.Bundle != nil {
