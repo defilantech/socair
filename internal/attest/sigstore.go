@@ -183,24 +183,18 @@ type SigstoreSignOptions struct {
 	Issuer string
 }
 
-// SignSigstore wraps d in the standard Socair in-toto Statement v1 and signs
-// it via the optional socair-sigstore helper in public or private keyless
-// mode, returning a Sigstore v0.3 bundle JSON and the Fulcio signer identity.
-func SignSigstore(d report.Document, opts SigstoreSignOptions) ([]byte, string, error) {
+// SignStatementSigstore signs an arbitrary marshalled in-toto Statement v1
+// JSON payload via the optional socair-sigstore helper in public or private
+// keyless mode, returning a Sigstore v0.3 bundle JSON and the Fulcio signer
+// identity. Used by both SignSigstore (attestations) and ociattest.Attach
+// (keyless OCI bindings for Sigstore policy-controller).
+func SignStatementSigstore(payload []byte, opts SigstoreSignOptions) ([]byte, string, error) {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("SOCAIR_EGRESS")), "deny") {
 		return nil, "", errors.New("sigstore signing is blocked by policy (SOCAIR_EGRESS=deny); use offline Ed25519 key signing (--key) instead")
 	}
 	if opts.Mode != SigstoreModePublic && opts.Mode != SigstoreModePrivate {
 		return nil, "", fmt.Errorf("invalid --sigstore mode %q: want %q or %q", opts.Mode, SigstoreModePrivate, SigstoreModePublic)
 	}
-	if problems := report.Validate(&d); len(problems) != 0 {
-		return nil, "", fmt.Errorf("refusing to sign an invalid document: %v", problems)
-	}
-	sha := d.Artifact.SHA256
-	if sha == "" {
-		return nil, "", errors.New("refusing to sign a document with no artifact hash (a header-only scan is not an attestation)")
-	}
-
 	helper := strings.TrimSpace(opts.HelperBin)
 	if helper == "" {
 		helper = DefaultSigstoreHelper()
@@ -225,37 +219,6 @@ func SignSigstore(d report.Document, opts SigstoreSignOptions) ([]byte, string, 
 	}
 	if token == "" {
 		return nil, "", errors.New("sigstore keyless signing requires an OIDC ID token: pass --oidc-token, set SOCAIR_SIGSTORE_OIDC_TOKEN, or run in a supported OIDC environment (such as GitHub Actions with id-token: write)")
-	}
-
-	issuerLabel := strings.TrimSpace(opts.Issuer)
-	if issuerLabel == "" {
-		issuerLabel = jwtIdentityLabel(token)
-	}
-	if issuerLabel == "" {
-		issuerLabel = "sigstore (" + opts.Mode + ")"
-	}
-
-	d.Verification.SigningMethod = "Sigstore keyless DSSE over an in-toto Statement v1 (" + opts.Mode + ")"
-	d.Verification.SignerKeyID = "sigstore:" + opts.Mode
-	d.Header.SignerKeyID = d.Verification.SignerKeyID
-	d.Issuer.SignedBy = issuerLabel
-	d.Issuer.Authority = issuerLabel
-	h, err := DocumentHash(d)
-	if err != nil {
-		return nil, "", err
-	}
-	d.Verification.DocumentHash = h
-	d.Header.DocumentHash = h
-
-	st := Statement{
-		Type:          StatementType,
-		Subject:       []Subject{{Name: d.Artifact.FileName, Digest: map[string]string{"sha256": sha}}},
-		PredicateType: PredicateType,
-		Predicate:     d,
-	}
-	payload, err := json.Marshal(st)
-	if err != nil {
-		return nil, "", err
 	}
 
 	rootAbs := strings.TrimSpace(opts.TrustedRoot)
@@ -301,6 +264,70 @@ func SignSigstore(d report.Document, opts SigstoreSignOptions) ([]byte, string, 
 		bundleBytes = pretty.Bytes()
 	}
 	return bundleBytes, resp.Signer, nil
+}
+
+// SignSigstore wraps d in the standard Socair in-toto Statement v1 and signs
+// it via the optional socair-sigstore helper in public or private keyless
+// mode, returning a Sigstore v0.3 bundle JSON and the Fulcio signer identity.
+func SignSigstore(d report.Document, opts SigstoreSignOptions) ([]byte, string, error) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SOCAIR_EGRESS")), "deny") {
+		return nil, "", errors.New("sigstore signing is blocked by policy (SOCAIR_EGRESS=deny); use offline Ed25519 key signing (--key) instead")
+	}
+	if opts.Mode != SigstoreModePublic && opts.Mode != SigstoreModePrivate {
+		return nil, "", fmt.Errorf("invalid --sigstore mode %q: want %q or %q", opts.Mode, SigstoreModePrivate, SigstoreModePublic)
+	}
+	if problems := report.Validate(&d); len(problems) != 0 {
+		return nil, "", fmt.Errorf("refusing to sign an invalid document: %v", problems)
+	}
+	sha := d.Artifact.SHA256
+	if sha == "" {
+		return nil, "", errors.New("refusing to sign a document with no artifact hash (a header-only scan is not an attestation)")
+	}
+
+	token := strings.TrimSpace(opts.OIDCToken)
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_OIDC_TOKEN"))
+	}
+	if token == "" {
+		var err error
+		token, err = fetchAmbientOIDCToken()
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	issuerLabel := strings.TrimSpace(opts.Issuer)
+	if issuerLabel == "" {
+		issuerLabel = jwtIdentityLabel(token)
+	}
+	if issuerLabel == "" {
+		issuerLabel = "sigstore (" + opts.Mode + ")"
+	}
+
+	d.Verification.SigningMethod = "Sigstore keyless DSSE over an in-toto Statement v1 (" + opts.Mode + ")"
+	d.Verification.SignerKeyID = "sigstore:" + opts.Mode
+	d.Header.SignerKeyID = d.Verification.SignerKeyID
+	d.Issuer.SignedBy = issuerLabel
+	d.Issuer.Authority = issuerLabel
+	h, err := DocumentHash(d)
+	if err != nil {
+		return nil, "", err
+	}
+	d.Verification.DocumentHash = h
+	d.Header.DocumentHash = h
+
+	st := Statement{
+		Type:          StatementType,
+		Subject:       []Subject{{Name: d.Artifact.FileName, Digest: map[string]string{"sha256": sha}}},
+		PredicateType: PredicateType,
+		Predicate:     d,
+	}
+	payload, err := json.Marshal(st)
+	if err != nil {
+		return nil, "", err
+	}
+	opts.OIDCToken = token
+	return SignStatementSigstore(payload, opts)
 }
 
 // SigstoreVerifyOptions configures verification of a Sigstore-signed

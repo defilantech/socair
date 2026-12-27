@@ -14,8 +14,13 @@ import (
 
 // AttachOptions are the keys and inputs attach needs.
 type AttachOptions struct {
-	// Key signs the binding.
+	// Key signs the binding offline with Ed25519 (default). Mutually exclusive
+	// with Sigstore.
 	Key *attest.PrivateKey
+	// Sigstore optionally signs the binding keylessly into a Sigstore v0.3
+	// bundle via socair-sigstore (for Sigstore policy-controller and keyless
+	// Kyverno admission policies). Mutually exclusive with Key.
+	Sigstore *attest.SigstoreSignOptions
 	// Trusted are the keys the attestation must verify against, and Names
 	// the issuer names the trust list gives them.
 	Trusted attest.Keyring
@@ -46,6 +51,8 @@ type Attached struct {
 	Bundle    registry.Descriptor
 	BundleVia string
 	Binding   Binding
+	// SignerIdentity is set when the binding was signed keylessly via Sigstore.
+	SignerIdentity string
 	// Issuer is the attestation's issuer, and IssuerConfirmed whether the
 	// trust list names its key.
 	Issuer          string
@@ -56,8 +63,11 @@ type Attached struct {
 // carries exactly its bytes, signs a binding of the two, and pushes both as
 // a referrer of the artifact. Nothing is pushed unless every check holds.
 func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, envelope []byte, o AttachOptions) (*Attached, error) {
-	if o.Key == nil {
-		return nil, errors.New("attach needs a signing key for the binding")
+	if o.Key == nil && o.Sigstore == nil {
+		return nil, errors.New("attach needs a signing key (--key) or keyless Sigstore options (--sigstore)")
+	}
+	if o.Key != nil && o.Sigstore != nil {
+		return nil, errors.New("pass either a signing key (--key) or keyless Sigstore (--sigstore), not both")
 	}
 	now := time.Now
 	if o.Now != nil {
@@ -121,9 +131,34 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 		BoundUTC:    now().UTC().Format(time.RFC3339),
 		ToolVersion: o.ToolVersion,
 	}
-	bindingEnv, err := SignBinding(b, o.Key)
-	if err != nil {
-		return nil, err
+	var bindingEnv []byte
+	var keylessBundle []byte
+	var signerIdentity string
+	if o.Sigstore != nil {
+		st := Statement{
+			Type:          statementType,
+			Subject:       []Subject{{Name: b.Artifact.Name, Digest: map[string]string{"sha256": hexOf(b.Artifact.Digest)}}},
+			PredicateType: BindingPredicateType,
+			Predicate:     b,
+		}
+		payload, err := json.Marshal(st)
+		if err != nil {
+			return nil, err
+		}
+		keylessBundle, signerIdentity, err = attest.SignStatementSigstore(payload, *o.Sigstore)
+		if err != nil {
+			return nil, err
+		}
+		bindingEnv, err = extractBundleDSSE(keylessBundle)
+		if err != nil {
+			return nil, fmt.Errorf("extract DSSE envelope from Sigstore bundle: %w", err)
+		}
+	} else {
+		var err error
+		bindingEnv, err = SignBinding(b, o.Key)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var layers []registry.Descriptor
@@ -154,10 +189,16 @@ func Attach(ctx context.Context, c *registry.Client, ref registry.Reference, env
 	if err != nil {
 		return nil, err
 	}
-	bundle, bundleVia, err := pushBundle(ctx, repo, bindingEnv, subject, b.BoundUTC)
+	var bundle registry.Descriptor
+	var bundleVia string
+	if keylessBundle != nil {
+		bundle, bundleVia, err = pushRawBundle(ctx, repo, keylessBundle, subject, b.BoundUTC)
+	} else {
+		bundle, bundleVia, err = pushBundle(ctx, repo, bindingEnv, subject, b.BoundUTC)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the Socair referrer %s was pushed, but its Sigstore bundle copy was not: %w", desc.Digest, err)
 	}
 	return &Attached{Artifact: f.Descriptor, Ref: ref.WithDigest(f.Descriptor.Digest), Referrer: desc, Via: via,
-		Bundle: bundle, BundleVia: bundleVia, Binding: b, Issuer: issuer, IssuerConfirmed: confirmed}, nil
+		Bundle: bundle, BundleVia: bundleVia, Binding: b, SignerIdentity: signerIdentity, Issuer: issuer, IssuerConfirmed: confirmed}, nil
 }

@@ -30,12 +30,12 @@ Milestone [M9](https://github.com/defilantech/socair/milestone/11), in order:
 3. **NVIDIA NGC signatures out of the box**
    ([#199](https://github.com/defilantech/socair/issues/199)), and the
    OpenSSF model-signing conformance suite in CI.
-4. **An admission gate for any serving stack**
-   ([#200](https://github.com/defilantech/socair/issues/200)): Kyverno and
-   Sigstore policy-controller policies that refuse a KServe, vLLM, NIM, or
-   plain pod unless its model's attestation authorizes promotion. It needs
-   attestations attached to OCI model artifacts first
-   ([#74](https://github.com/defilantech/socair/issues/74)).
+4. **An admission gate for any serving stack** (shipped:
+   `policies/kyverno` for offline Ed25519 bindings and
+   `policies/sigstore-policy-controller` with `socair attach --sigstore` for
+   keyless Sigstore bundles, [docs/admission.md](docs/admission.md),
+   [#200](https://github.com/defilantech/socair/issues/200)): refuses a KServe,
+   vLLM, NIM, or plain pod unless its model's attestation authorizes promotion.
 5. **The clean store as a read-only download endpoint** (shipped:
    `socair airlock serve-hub` in [hub-endpoint.md](docs/hub-endpoint.md) and
    `socair airlock serve-oci` in [oci-endpoint.md](docs/oci-endpoint.md),
