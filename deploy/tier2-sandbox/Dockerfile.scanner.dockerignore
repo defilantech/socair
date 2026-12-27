@@ -1,0 +1,8 @@
+# BuildKit Dockerfile-specific ignore list for deploy/tier2-sandbox/Dockerfile.scanner.
+# Overrides the root .dockerignore so building from the repository root includes
+# only the stdlib-only tools/socair-probe package (no tests, caches, or repo data).
+*
+!tools/socair-probe/socair-probe
+!tools/socair-probe/socair_probe/
+tools/socair-probe/socair_probe/**/__pycache__/
+tools/socair-probe/socair_probe/**/*.pyc

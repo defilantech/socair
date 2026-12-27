@@ -54,18 +54,18 @@ jobs:
         continue-on-error: true
         env:
           HF_TOKEN: ${{ secrets.HF_CANARY_TOKEN }}
+          CANARY_ONLY: ${{ inputs.only || '' }}
         run: |
-          ONLY="${{ inputs.only || '' }}"
-          EXTRA_ARGS=""
-          if [ -n "$ONLY" ]; then
-            EXTRA_ARGS="--only $ONLY"
+          extra_args=()
+          if [ -n "$CANARY_ONLY" ]; then
+            extra_args=(--only "$CANARY_ONLY")
           fi
           python3 tools/weight-canary/weight_canary.py \
             --socair "$RUNNER_TEMP/socair" \
             --fail-on-regression \
             --out-json "$RUNNER_TEMP/weight-canary-report.json" \
             --out-md "$RUNNER_TEMP/weight-canary-summary.md" \
-            $EXTRA_ARGS
+            "${extra_args[@]}"
       - name: publish step summary
         if: always()
         run: |

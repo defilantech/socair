@@ -19,7 +19,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   canary-tests:
@@ -53,11 +52,11 @@ jobs:
         continue-on-error: true
         env:
           HF_TOKEN: ${{ secrets.HF_CANARY_TOKEN }}
+          CANARY_LIMIT: ${{ inputs.limit || '500' }}
         run: |
-          LIMIT="${{ inputs.limit || '500' }}"
           python3 tools/hf-canary/canary.py \
             --socair "$RUNNER_TEMP/socair" \
-            --limit "$LIMIT" \
+            --limit "$CANARY_LIMIT" \
             --workers 8 \
             --fail-on-official-fail \
             --out-json "$RUNNER_TEMP/canary-report.json" \

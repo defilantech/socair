@@ -59,6 +59,12 @@ To scan models from a mounted share, mount it with `extraVolumes` and
 | `hub.ingressFrom` | pods labelled `socair.ai/hub-client=true` in namespaces labelled the same | The peers that may reach the endpoint. May not be empty. |
 | `hub.service.annotations` | `{}` | Annotations on the endpoint's Service. |
 | `hub.resources` | 100m CPU, 64Mi | The endpoint container's resources. |
+| `oci.enabled` | `false` | A read-only OCI Distribution v1.1 + Referrers endpoint (`socair airlock serve-oci`): a sidecar container with the store mounted read-only and its own ClusterIP Service. Needs `networkPolicy.enabled`. |
+| `oci.port` | `8082` | The OCI endpoint's container and Service port. |
+| `oci.authorizedOnly` | `false` | Serve authorized models only, never one promoted with conditions. |
+| `oci.ingressFrom` | pods labelled `socair.ai/oci-client=true` in namespaces labelled the same | The peers that may reach the OCI endpoint. May not be empty. |
+| `oci.service.annotations` | `{}` | Annotations on the OCI endpoint's Service. |
+| `oci.resources` | 100m CPU, 64Mi | The OCI endpoint container's resources. |
 | `resources` | 500m CPU, 512Mi | Requests; set limits from a scan of your largest model. |
 | `extraEnv`, `extraVolumes`, `extraVolumeMounts` | `[]` | A model share to ingest from, a signed feed, and the like. |
 
