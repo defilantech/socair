@@ -1,0 +1,88 @@
+name: weight-canary
+
+# Weekly multi-dtype real-checkpoint weight smoke corpus (#378). Scans a
+# curated set of small public checkpoints spanning safetensors (F32/F16/BF16),
+# GGUF (Q4_K_M/Q8_0), ONNX, and OpenVINO IR offline to catch weight-byte and
+# container parser false positives before release.
+on:
+  schedule:
+    - cron: '0 7 * * 0'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Optional comma-separated subset of model IDs from tools/weight-canary/corpus.json"
+        default: ""
+        required: false
+  pull_request:
+    paths:
+      - "tools/weight-canary/**"
+      - ".github/workflows/weight-canary.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  canary-tests:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: unit tests for tools/weight-canary
+        working-directory: tools/weight-canary
+        run: python3 -m unittest discover -s tests -t . -v
+
+  weight-smoke-corpus:
+    needs: canary-tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOFLAGS: -mod=vendor
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      - name: build socair (air-gap vendor build)
+        run: go build -o "$RUNNER_TEMP/socair" ./cmd/socair
+      - name: run multi-dtype real-checkpoint weight smoke corpus
+        id: canary
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_CANARY_TOKEN }}
+        run: |
+          ONLY="${{ inputs.only || '' }}"
+          EXTRA_ARGS=""
+          if [ -n "$ONLY" ]; then
+            EXTRA_ARGS="--only $ONLY"
+          fi
+          python3 tools/weight-canary/weight_canary.py \
+            --socair "$RUNNER_TEMP/socair" \
+            --fail-on-regression \
+            --out-json "$RUNNER_TEMP/weight-canary-report.json" \
+            --out-md "$RUNNER_TEMP/weight-canary-summary.md" \
+            $EXTRA_ARGS
+      - name: publish step summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/weight-canary-summary.md" ]; then
+            cat "$RUNNER_TEMP/weight-canary-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: upload weight canary report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: weight-canary-report
+          path: |
+            ${{ runner.temp }}/weight-canary-report.json
+            ${{ runner.temp }}/weight-canary-summary.md
+          retention-days: 30
+      - name: fail job on unexpected FAIL or weight-byte LEAD
+        if: steps.canary.outcome == 'failure'
+        run: |
+          echo "Unexpected FAIL or weight-byte LEAD detected in weekly multi-dtype weight smoke corpus."
+          exit 1
