@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from typing import TextIO
 
-from . import evalsuites, garak, greedy, quantdiff, refusal, stackdiff, trigger
+from . import backdoor, evalsuites, garak, greedy, quantdiff, refusal, stackdiff, trigger
 from .protocol import RequestError, dumps, parse_request
 
 _MAX_REQUEST = 1 << 20
@@ -38,6 +38,9 @@ def suite(probe_pack: str | None):
     # NVIDIA Garak behavioral red-teaming (#157, #386): opt-in sandbox adapter.
     if garak.handles(probe_pack):
         return garak.measure
+    # Experimental backdoor scanner (#19): advisory and LEAD-only.
+    if backdoor.matches(probe_pack):
+        return backdoor.measure
     return greedy.measure
 
 
