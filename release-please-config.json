@@ -10,11 +10,12 @@
     ".": {
       "component": "",
       "changelog-path": "CHANGELOG.md",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
       "draft": true,
       "force-tag-creation": true,
       "prerelease": false,
       "versioning": "default",
-      "release-as": "0.1.0",
       "extra-files": [
         { "type": "generic", "path": "charts/socair/Chart.yaml" },
         { "type": "generic", "path": "README.md" },
