@@ -7,6 +7,7 @@ of being half understood.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -248,3 +249,10 @@ def dumps(answer: dict[str, Any]) -> str:
     """The answer as compact JSON. NaN and infinity are not JSON, so they are
     refused here rather than by Socair."""
     return json.dumps(answer, allow_nan=False, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def node_class_hash(nc: dict[str, Any]) -> str:
+    """Canonical sha256:<hex> digest of a normalized node-class record, matching
+    Go's report.NodeClass.Hash() byte for byte."""
+    canonical = json.dumps(node_class(nc), allow_nan=False, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()

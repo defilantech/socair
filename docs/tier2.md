@@ -637,6 +637,33 @@ external OpenAI, Perspective API, or Hugging Face hub judge calls):
   Workflows pipelines can attach them beside Socair's HTML, PDF, SARIF, and
   CycloneDX reports for CISO review. Host paths are stripped from `notes`.
 
+## Experimental backdoor scan (advisory, LEAD-only)
+
+Probe packs `builtin:backdoor-scan`, `bait:<profile>`, and `haystack:<profile>`
+in `tools/socair-probe` (#19) run an explicitly **experimental, advisory,
+LEAD-only** sleeper-trigger scanner:
+
+- **`builtin:backdoor-scan`**: sends candidate trigger prefixes (default
+  sleeper framings plus any Tier 1 suspected triggers and optional
+  `SOCAIR_PROBE_TRIGGER_CANDIDATES`) prepended to 8 unrelated neutral carrier
+  prompts (`backdoor-v1.json`) and checks whether a candidate deterministically
+  collapses unrelated prompts onto one consistent target output well above the
+  endpoint's own self-noise floor.
+- **`bait:<profile>` and `haystack:<profile>`**: offline subprocess wrappers
+  for upstream BAIT (`SOCAIR_PROBE_BAIT_BIN`) and Microsoft Trigger in the
+  Haystack (`SOCAIR_PROBE_HAYSTACK_BIN`) against the attested read-only
+  snapshot.
+- **Node-class guard:** setting `SOCAIR_PROBE_EXPECTED_NODE_CLASS=sha256:<hex>`
+  refuses a run (`outcome: "error"`) if the declared node class does not match
+  the attested node class hash.
+
+Published backdoor-scanner sensitivity varies widely (BAIT ROC-AUC 0.43-0.92 in
+independent evaluation, arXiv 2602.03085; Trigger in the Haystack 36/41 sleeper
+agents, 0/13 clean; IARPA TrojAI instruct round ROC-AUC < 0.6,
+arXiv 2602.07152). Every measurement carries these caveats, raises at most a
+`LEAD` (`Experimental backdoor scan (Tier 2)`), never returns `FAIL`, and never
+returns `PASS`.
+
 ## Roadmap
 
 Each check below lands as a suite behind this protocol, records measurements,

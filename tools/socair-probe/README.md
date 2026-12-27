@@ -75,6 +75,7 @@ settings: the endpoint is the site's own engine.
 | `lmeval:<preset-or-tasks>` | [Behavioral suites](../../docs/tier2.md#behavioral-suites-lm-eval-and-inspect): runs `lm_eval` (`lmeval:safety`, `lmeval:quick`, or explicit tasks) offline against the endpoint and records each task as a bounded measurement (optional `SOCAIR_PROBE_SUITE_MIN_SCORE`/`MAX_SCORE` policy LEAD). |
 | `inspect:<preset-or-tasks>` | [Behavioral suites](../../docs/tier2.md#behavioral-suites-lm-eval-and-inspect): runs UK AISI `inspect eval` (`inspect:safety`, `inspect:quick`, or explicit tasks) offline against the endpoint and records each task as a bounded measurement. |
 | `garak:quick`, `garak:enterprise`, or `garak:<probes>` | [NVIDIA Garak behavioral red-teaming](../../docs/tier2.md#nvidia-garak-behavioral-red-teaming): runs curated offline deterministic Garak probes and records defend/hit rates with optional policy thresholds. |
+| `builtin:backdoor-scan`, `bait:<profile>`, or `haystack:<profile>` | [Experimental backdoor scan](../../docs/tier2.md#experimental-backdoor-scan-advisory-lead-only): advisory, LEAD-only sleeper-trigger consistency scanner and offline BAIT / Haystack wrappers with node-class mismatch enforcement. |
 
 ## Refusal regression
 

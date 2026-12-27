@@ -143,8 +143,13 @@ Still to come:
   checkpoint across two serving stacks, execution modes, or node classes using
   self-vs-self noise floors, top-k logprob Jensen-Shannon divergence, and
   greedy continuation agreement.
-- Still experimental/planned: a backdoor scanner that can only raise LEADs
-  ([#19](https://github.com/defilantech/socair/issues/19)).
+- **Experimental backdoor scanner** (shipped in `tools/socair-probe`,
+  `builtin:backdoor-scan`, `bait:`, `haystack:`,
+  [docs/tier2.md](docs/tier2.md#experimental-backdoor-scan-advisory-lead-only),
+  [#19](https://github.com/defilantech/socair/issues/19)): advisory,
+  LEAD-only sleeper-trigger consistency scanner and offline BAIT / Trigger in
+  the Haystack wrappers with node-class mismatch checks and published
+  sensitivity caveats.
 
 ## Not planned
 
