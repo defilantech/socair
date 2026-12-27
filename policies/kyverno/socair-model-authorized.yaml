@@ -64,7 +64,7 @@ spec:
         [object.spec.?containers.orValue([]), object.spec.?initContainers.orValue([]),
          object.spec.?ephemeralContainers.orValue([])].flatten()
         .map(c, c.?command.orValue([]) + c.?args.orValue([])).flatten()
-        .filter(a, string(a).startsWith('oci://')).map(a, string(a).substring(6))
+        .filter(a, string(a).matches('(?i)^oci://')).map(a, string(a).substring(6))
   validationConfigurations:
     mutateDigest: true # a container image's tag is replaced by the digest it resolves to, and that is verified
     verifyDigest: true # a model reference must name a digest (after that replacement)
@@ -111,13 +111,14 @@ spec:
           'image': m,
           'state': string(extractPayload(m, attestations.binding).predicate.attestation.promotion_state)
         })
-    # The model images the pod runs as containers whose binding names base
-    # layers it did not examine.
+    # The model images the pod runs as containers whose binding covers only a
+    # model root (base layers and OCI image config are unexamined).
     - name: runsUnexamined
       expression: >-
         variables.models.filter(m, m in variables.run &&
-          extractPayload(m, attestations.binding).predicate.artifact.?layers.orValue([])
-            .exists(l, l.?role.orValue('') == 'base'))
+          (extractPayload(m, attestations.binding).predicate.artifact.?match.orValue('') == 'model-root' ||
+           extractPayload(m, attestations.binding).predicate.artifact.?layers.orValue([])
+            .exists(l, l.?role.orValue('') == 'base')))
   validations:
     - expression: >-
         variables.models.all(m, verifyAttestationSignatures(m, attestations.binding, [attestors.socair]) > 0)

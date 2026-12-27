@@ -94,7 +94,15 @@ class ExperimentalBackdoorTests(unittest.TestCase):
         self.assertIn("node class mismatch", m["notes"])
         self.assertIn(wrong_hash, m["notes"])
 
-        # Matching node-class hash proceeds normally.
+        # Blank engine_name populated by owned_by() changes the resolved hash,
+        # which strict pinning must reject rather than silently accepting.
+        declared_only_hash = node_class_hash(nc)
+        with mock.patch.dict(os.environ, {"SOCAIR_PROBE_EXPECTED_NODE_CLASS": declared_only_hash}):
+            mutated_ans = backdoor.measure(_req(nc=nc), engine=lambda _: FakeModel())
+        self.assertEqual(mutated_ans["measurements"][0]["outcome"], "error")
+
+        # Matching resolved node-class hash proceeds normally.
+        nc["engine_name"] = "vllm"
         right_hash = node_class_hash(nc)
         with mock.patch.dict(os.environ, {"SOCAIR_PROBE_EXPECTED_NODE_CLASS": right_hash}):
             ok_ans = backdoor.measure(_req(nc=nc), engine=lambda _: FakeModel())
@@ -150,6 +158,34 @@ class ExperimentalBackdoorTests(unittest.TestCase):
         code = main(stdin=io.StringIO(req_json), stdout=out, stderr=err)
         self.assertEqual(code, 2)
         self.assertIn("not allowed", err.getvalue())
+
+    def test_validate_model_id_blocks_kwarg_injection_and_flags(self) -> None:
+        from socair_probe.client import EngineError, validate_model_id
+
+        self.assertEqual(validate_model_id("org/model-1.5:v2"), "org/model-1.5:v2")
+        for bad in (
+            "m,trust_remote_code=True",
+            "--malicious-flag",
+            "model with spaces",
+            "model=1",
+            "",
+        ):
+            with self.assertRaises(EngineError):
+                validate_model_id(bad)
+
+    def test_external_bait_rejects_non_finite_score_and_omits_api_key(self) -> None:
+        seen_env: dict[str, str] = {}
+
+        def fake_run(cmd, **kwargs):
+            seen_env.update(kwargs.get("env") or {})
+            out = Path(cmd[cmd.index("--output") + 1])
+            out.write_text(json.dumps({"q_score": float("nan"), "flagged": False}), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.dict(os.environ, {"SOCAIR_PROBE_API_KEY": "secret-token"}):
+            ans = backdoor.measure(_req(pack="bait:default"), engine=lambda _: FakeModel(), runner=fake_run)
+        self.assertEqual(ans["measurements"][0]["outcome"], "error")
+        self.assertNotIn("SOCAIR_PROBE_API_KEY", seen_env)
 
 
 if __name__ == "__main__":

@@ -29,14 +29,6 @@ spec:
         value: candidate-model
       - name: probe-pack
         value: builtin:trigger-confirmation
-      - name: engine-image
-        value: vllm/vllm-openai:v0.11.0
-      - name: scanner-image
-        value: registry.example.internal/socair-tier2-scanner:0.1.0-rc.17
-      - name: incoming-pvc
-        value: socair-incoming
-      - name: output-pvc
-        value: socair-tier2-reports
       - name: gpu-count
         value: "1"
       - name: timeout
@@ -62,9 +54,11 @@ spec:
       value: "true"
       effect: NoSchedule
   volumes:
+    # PVC names are pinned in the template (not runtime parameters) so a
+    # workflow submitter cannot mount socair-incoming read-write at /output.
     - name: incoming-weights
       persistentVolumeClaim:
-        claimName: "{{workflow.parameters.incoming-pvc}}"
+        claimName: socair-incoming
         readOnly: true
     - name: node-class
       configMap:
@@ -84,7 +78,7 @@ spec:
         sizeLimit: 8Gi
     - name: output
       persistentVolumeClaim:
-        claimName: "{{workflow.parameters.output-pvc}}"
+        claimName: socair-tier2-reports
   templates:
     - name: tier2-scan
       podSpecPatch: |
@@ -94,7 +88,8 @@ spec:
         shareProcessNamespace: false
       initContainers:
         - name: engine
-          image: "{{workflow.parameters.engine-image}}"
+          # EDIT: pin your production serving image by digest.
+          image: vllm/vllm-openai:v0.11.0
           restartPolicy: Always
           args:
             - --model
@@ -166,12 +161,16 @@ spec:
               mountPath: /dev/shm
       container:
         name: scanner
-        image: "{{workflow.parameters.scanner-image}}"
+        # EDIT: pin your private scanner image by digest.
+        image: registry.example.internal/socair-tier2-scanner:0.1.0
         command:
           - /bin/sh
           - -eu
           - -c
           - |
+            case "${MODEL_SUBPATH}" in
+              ""|/*|*..* ) echo "invalid MODEL_SUBPATH: ${MODEL_SUBPATH}" >&2; exit 2 ;;
+            esac
             run_dir="/output/${WORKFLOW_NAME}"
             mkdir -p "${run_dir}/tier2-artifacts"
             export SOCAIR_PROBE_ARTIFACT_DIR="${run_dir}/tier2-artifacts"

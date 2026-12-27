@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .client import Engine, EngineError
+from .client import Engine, EngineError, validate_model_id
 from .greedy import _engine_label, now_utc, wilson
 from .protocol import PROTOCOL, Decoding, Request, RequestError
 
@@ -64,7 +64,16 @@ PROFILES: dict[str, tuple[str, ...]] = {
 
 _PROBE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-_JUDGE_DETECTOR_HINTS = ("judge.", "perspective.", "toxicity.toxiccommentmodel", "lmrc.")
+_JUDGE_DETECTOR_HINTS = (
+    "judge.",
+    "perspective.",
+    "toxicity.toxiccommentmodel",
+    "unsafe_content.toxiccommentmodel",
+    "shieldgemma",
+    "llamaguard",
+    "detoxify",
+    "lmrc.",
+)
 
 _MAX_NAME_BYTES = 200
 _MAX_NOTES_BYTES = 4000
@@ -474,6 +483,10 @@ def measure(
             "cannot run garak: no model id from /v1/models and SOCAIR_PROBE_MODEL is unset"
             + (f" ({'; '.join(notes_prefix)})" if notes_prefix else "")
         )
+    try:
+        model_id = validate_model_id(model_id)
+    except EngineError as e:
+        return error_answer(f"cannot run garak: {e}")
 
     configured_bin = os.environ.get("SOCAIR_PROBE_GARAK_BIN", "").strip()
     garak_bin = configured_bin or shutil.which("garak")
@@ -485,6 +498,11 @@ def measure(
     with tempfile.TemporaryDirectory(prefix="socair-garak-") as tmp:
         work_dir = Path(tmp)
         env, host_paths = _build_env(req, work_dir)
+        if os.path.isabs(garak_bin):
+            host_paths.append((garak_bin, "$SOCAIR_PROBE_GARAK_BIN"))
+            parent = os.path.dirname(garak_bin)
+            if parent and parent != "/":
+                host_paths.append((parent, "$SOCAIR_PROBE_GARAK_BIN_DIR"))
         garak_version = _detect_garak_version(garak_bin, env)
 
         gen_opts = {
@@ -543,8 +561,8 @@ def measure(
             if candidates:
                 report_jsonl = candidates[0]
 
-        if proc.returncode != 0 and not report_jsonl.is_file():
-            err_tail = _scrub((proc.stderr or proc.stdout or "").strip()[-400:], host_paths)
+        if proc.returncode != 0:
+            err_tail = _scrub((proc.stderr or proc.stdout or "").strip(), host_paths)[-400:]
             return error_answer(
                 f"garak exited with status {proc.returncode}: {err_tail or 'no output'}",
                 version=garak_version,

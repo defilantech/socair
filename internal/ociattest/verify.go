@@ -10,19 +10,26 @@ import (
 
 	"github.com/defilantech/socair/internal/acceptance"
 	"github.com/defilantech/socair/internal/attest"
+	"github.com/defilantech/socair/internal/leadreview"
 	"github.com/defilantech/socair/internal/registry"
 	"github.com/defilantech/socair/internal/report"
 )
 
 // VerifyOptions are the keys verify checks against.
 type VerifyOptions struct {
-	// Trusted verify both the binding and the attestation; Names are the
+	// Trusted verify Ed25519 bindings and attestations; Names are the
 	// issuer names the trust list gives them.
 	Trusted attest.Keyring
 	Names   attest.Names
+	// Sigstore, when set, verifies keyless Sigstore v0.3 bundles for
+	// bindings and/or attestations.
+	Sigstore *attest.SigstoreVerifyOptions
 	// Acceptors, when set, verify a conditional attestation's signed
 	// acceptance. Without them it is reported unchecked.
 	Acceptors attest.Keyring
+	// Reviewers, when set, verify a conditional attestation's signed
+	// internal LEAD review. Without them it is reported unchecked.
+	Reviewers attest.Keyring
 	Now       func() time.Time
 	// Map bounds the mapping of an image's tar layers. Its ModelRoot is
 	// not used: a model-root binding names the root it covers, and that
@@ -44,6 +51,9 @@ type Found struct {
 	// Acceptance is the verified acceptance of a conditional attestation,
 	// nil when there is none or no acceptor keys were given.
 	Acceptance *acceptance.Acceptance
+	// LeadReview is the verified internal LEAD review of a conditional
+	// attestation, nil when there is none or no reviewer keys were given.
+	LeadReview *leadreview.Review
 	// Bundle is the Sigstore bundle referrer that carries this binding's
 	// signed statement, the copy cosign-based verifiers read; nil when none
 	// was found. It is reported, not required.
@@ -168,8 +178,8 @@ func checkReferrer(ctx context.Context, repo *registry.Repo, art *registry.Fetch
 	}
 	var bindingRaw, attRaw []byte
 	for _, l := range rm.Layers {
-		if l.MediaType != EnvelopeMediaType {
-			return fmt.Errorf("referrer layer %s has media type %q, want %q", l.Digest, l.MediaType, EnvelopeMediaType)
+		if l.MediaType != EnvelopeMediaType && l.MediaType != BundleMediaType {
+			return fmt.Errorf("referrer layer %s has media type %q, want %q or %q", l.Digest, l.MediaType, EnvelopeMediaType, BundleMediaType)
 		}
 		raw, err := repo.Blob(ctx, l.Digest, registry.MaxBlob)
 		if err != nil {
@@ -194,7 +204,15 @@ func checkReferrer(ctx context.Context, repo *registry.Repo, art *registry.Fetch
 		return errors.New("the referrer lacks its binding or its attestation")
 	}
 
-	b, err := VerifyBinding(bindingRaw, o.Trusted)
+	var b *VerifiedBinding
+	if attest.IsSigstoreBundle(bindingRaw) {
+		if o.Sigstore == nil {
+			return fmt.Errorf("%w: binding is a Sigstore bundle; pass --sigstore-root and trusted Sigstore identities (or --store)", ErrBinding)
+		}
+		b, err = VerifyBindingSigstore(bindingRaw, *o.Sigstore)
+	} else {
+		b, err = VerifyBinding(bindingRaw, o.Trusted)
+	}
 	if err != nil {
 		return err
 	}
@@ -204,7 +222,15 @@ func checkReferrer(ctx context.Context, repo *registry.Repo, art *registry.Fetch
 	if b.Subject != art.Descriptor.Digest {
 		return fmt.Errorf("the binding is for artifact %s, not this artifact %s", b.Subject, art.Descriptor.Digest)
 	}
-	v, err := attest.Verify(attRaw, o.Trusted)
+	var v *attest.Verified
+	if attest.IsSigstoreBundle(attRaw) {
+		if o.Sigstore == nil {
+			return fmt.Errorf("%w: attestation is a Sigstore bundle; pass --sigstore-root and trusted Sigstore identities (or --store)", attest.ErrVerify)
+		}
+		v, err = attest.VerifySigstore(attRaw, *o.Sigstore)
+	} else {
+		v, err = attest.Verify(attRaw, o.Trusted)
+	}
 	if err != nil {
 		return err
 	}
@@ -235,16 +261,28 @@ func checkReferrer(ctx context.Context, repo *registry.Repo, art *registry.Fetch
 	}
 	found.Match = mm
 	pa := v.Document.PromotionAuthorization
-	if pa.State == report.StateAuthorizedWithConditions && len(o.Acceptors) > 0 {
+	if pa.State == report.StateAuthorizedWithConditions {
 		now := time.Now
 		if o.Now != nil {
 			now = o.Now
 		}
-		a, err := attest.VerifyAcceptance(v, o.Acceptors, now())
-		if err != nil {
-			return fmt.Errorf("%w: acceptance: %v", attest.ErrVerify, err)
+		if (len(pa.AcceptedSurfaces) > 0 || pa.Signed()) && len(o.Acceptors) > 0 {
+			a, err := attest.VerifyAcceptance(v, o.Acceptors, now())
+			if err != nil {
+				return fmt.Errorf("%w: acceptance: %v", attest.ErrVerify, err)
+			}
+			found.Acceptance = a
 		}
-		found.Acceptance = a
+		if (len(pa.ReviewedLeads) > 0 || pa.HasLeadReview()) && len(o.Reviewers) > 0 {
+			lr, err := attest.VerifyLeadReview(v, o.Reviewers, now())
+			if err != nil {
+				return fmt.Errorf("%w: LEAD review: %v", attest.ErrVerify, err)
+			}
+			if found.Acceptance != nil && lr.KeyID == found.Acceptance.KeyID {
+				return fmt.Errorf("%w: LEAD review is signed by the same key as the acceptance; reviewer and acceptor keys must be distinct", attest.ErrVerify)
+			}
+			found.LeadReview = lr
+		}
 	}
 	return nil
 }
@@ -270,6 +308,8 @@ func agrees(b BoundAttestation, v *attest.Verified) error {
 		{"promotion_state", b.PromotionState, pa.State},
 		{"accepted_by", b.AcceptedBy, pa.AcceptedBy},
 		{"acceptance_expires", b.AcceptanceExpires, pa.AcceptanceExpires},
+		{"reviewed_by", b.ReviewedBy, pa.ReviewedBy},
+		{"review_expires", b.ReviewExpires, pa.ReviewExpires},
 	} {
 		if p.bound != p.actual {
 			return fmt.Errorf("the binding states %s %q, but the attestation says %q", p.field, p.bound, p.actual)
@@ -278,7 +318,10 @@ func agrees(b BoundAttestation, v *attest.Verified) error {
 	if !slices.Equal(b.AcceptedSurfaces, pa.AcceptedSurfaces) {
 		return fmt.Errorf("the binding states accepted_surfaces %v, but the attestation says %v", b.AcceptedSurfaces, pa.AcceptedSurfaces)
 	}
-	if b.Issuer != v.Document.Issuer.SignedBy && b.Issuer != attest.IssuerLabel("", v.KeyID) {
+	if !slices.Equal(b.ReviewedLeads, pa.ReviewedLeads) {
+		return fmt.Errorf("the binding states reviewed_leads %v, but the attestation says %v", b.ReviewedLeads, pa.ReviewedLeads)
+	}
+	if b.Issuer != v.Document.Issuer.SignedBy && b.Issuer != attest.IssuerLabel("", v.KeyID) && (!v.Sigstore || b.Issuer != v.SignerIdentity) {
 		return fmt.Errorf("the binding states issuer %q, but the attestation says %q", b.Issuer, v.Document.Issuer.SignedBy)
 	}
 	return nil

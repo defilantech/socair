@@ -49,10 +49,11 @@ spec:
                   promotion_state: "authorized"
                 }
                 // Refuse KServe ModelCar images (match: "model-root") whose
-                // base layers and image config are not covered by the binding.
+                // base layers and image config are not covered by the binding,
+                // and allowlist only raw file or model-directory bindings.
                 // EDIT (optional): remove the match constraint below if you
                 // trust the base image builder and run ModelCar containers.
                 artifact: {
-                  match: != "model-root"
+                  match: "file" | "model-directory"
                 }
               }

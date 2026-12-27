@@ -101,6 +101,9 @@ type BoundAttestation struct {
 	AcceptedBy        string   `json:"accepted_by,omitempty"`
 	AcceptedSurfaces  []string `json:"accepted_surfaces,omitempty"`
 	AcceptanceExpires string   `json:"acceptance_expires,omitempty"`
+	ReviewedBy        string   `json:"reviewed_by,omitempty"`
+	ReviewedLeads     []string `json:"reviewed_leads,omitempty"`
+	ReviewExpires     string   `json:"review_expires,omitempty"`
 }
 
 // Subject is an in-toto subject.
@@ -137,6 +140,9 @@ func SignBinding(b Binding, k *attest.PrivateKey) ([]byte, error) {
 type VerifiedBinding struct {
 	Binding
 	KeyID string
+	// SignerIdentity is set when the binding verified as a keyless Sigstore
+	// bundle rather than an offline Ed25519 key.
+	SignerIdentity string
 	// Subject is the statement's subject digest, "sha256:<hex>".
 	Subject string
 }
@@ -152,6 +158,20 @@ func VerifyBinding(raw []byte, trusted attest.Keyring) (*VerifiedBinding, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBinding, err)
 	}
+	return decodeBindingStatement(payload, keyID, "")
+}
+
+// VerifyBindingSigstore verifies a keyless Sigstore v0.3 bundle carrying a
+// binding statement and decodes it strictly.
+func VerifyBindingSigstore(bundleRaw []byte, opts attest.SigstoreVerifyOptions) (*VerifiedBinding, error) {
+	payload, signer, err := attest.VerifyStatementSigstore(bundleRaw, opts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBinding, err)
+	}
+	return decodeBindingStatement(payload, "sigstore:"+signer, signer)
+}
+
+func decodeBindingStatement(payload []byte, keyID, signer string) (*VerifiedBinding, error) {
 	var st Statement
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
@@ -171,19 +191,34 @@ func VerifyBinding(raw []byte, trusted attest.Keyring) (*VerifiedBinding, error)
 	if st.Predicate.Artifact.Digest != sub {
 		return nil, fmt.Errorf("%w: its subject %s and its artifact %s disagree", ErrBinding, sub, st.Predicate.Artifact.Digest)
 	}
-	return &VerifiedBinding{Binding: st.Predicate, KeyID: keyID, Subject: sub}, nil
+	return &VerifiedBinding{Binding: st.Predicate, KeyID: keyID, SignerIdentity: signer, Subject: sub}, nil
 }
 
 // PredicateTypeOf reads the predicate type of the statement in a DSSE
-// envelope, unverified: it routes an envelope to its verifier, nothing more.
+// envelope or Sigstore v0.3 bundle, unverified: it routes an envelope to its
+// verifier, nothing more.
 func PredicateTypeOf(raw []byte) string {
-	var e struct {
-		Payload string `json:"payload"`
+	var b64 string
+	if attest.IsSigstoreBundle(raw) {
+		var b struct {
+			DSSEEnvelope *struct {
+				Payload string `json:"payload"`
+			} `json:"dsseEnvelope"`
+		}
+		if json.Unmarshal(raw, &b) != nil || b.DSSEEnvelope == nil {
+			return ""
+		}
+		b64 = b.DSSEEnvelope.Payload
+	} else {
+		var e struct {
+			Payload string `json:"payload"`
+		}
+		if json.Unmarshal(raw, &e) != nil {
+			return ""
+		}
+		b64 = e.Payload
 	}
-	if json.Unmarshal(raw, &e) != nil {
-		return ""
-	}
-	payload, err := base64.StdEncoding.DecodeString(e.Payload)
+	payload, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return ""
 	}

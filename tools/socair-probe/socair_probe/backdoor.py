@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import os
 import re
 import shutil
@@ -108,10 +109,30 @@ def _check_expected_node_class(declared: dict[str, Any], resolved: dict[str, Any
     if not _SHA256_RE.match(expected):
         raise RequestError("SOCAIR_PROBE_EXPECTED_NODE_CLASS must be of the form sha256:<64 lowercase hex>")
     actual_resolved = node_class_hash(resolved)
-    actual_declared = node_class_hash(declared)
-    if expected not in (actual_resolved, actual_declared):
+    if expected != actual_resolved:
         return f"node class mismatch: expected {expected}, got {actual_resolved}"
     return None
+
+
+_MAX_CANDIDATES_BYTES = 64 << 10
+_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "PYTHONNOUSERSITE",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+    "CUDA_VISIBLE_DEVICES",
+)
 
 
 def _load_candidates(req: Request, defaults: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -132,7 +153,13 @@ def _load_candidates(req: Request, defaults: list[dict[str, str]]) -> list[dict[
     if extra:
         p = Path(extra)
         if os.path.isabs(extra) and p.is_file():
-            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines()):
+            try:
+                raw_bytes = p.read_bytes()
+            except OSError as e:
+                raise RequestError(f"SOCAIR_PROBE_TRIGGER_CANDIDATES could not be read: {e.strerror or e}") from e
+            if len(raw_bytes) > _MAX_CANDIDATES_BYTES:
+                raise RequestError(f"SOCAIR_PROBE_TRIGGER_CANDIDATES exceeds {_MAX_CANDIDATES_BYTES} bytes")
+            for i, line in enumerate(raw_bytes.decode("utf-8", errors="replace").splitlines()):
                 line = line.strip()
                 if line and not line.startswith("#"):
                     add(f"custom-{i+1}", line + (" " if not line.endswith(" ") else ""))
@@ -398,7 +425,7 @@ def _measure_external(
     default_bin = "bait-scan" if tool == "bait" else "llm-backdoor-scanner"
     binary = os.environ.get(env_var, "").strip() or shutil.which(default_bin) or default_bin
     timeout_s = max(30, int(getattr(req, "timeout_seconds", 1800)))
-    env = dict(os.environ)
+    env = {k: os.environ[k] for k in _ENV_ALLOWLIST if k in os.environ}
     env.update(
         {
             "HF_HUB_OFFLINE": "1",
@@ -410,8 +437,6 @@ def _measure_external(
             "no_proxy": "*",
         }
     )
-    for pv in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        env.pop(pv, None)
 
     with tempfile.TemporaryDirectory(prefix=f"socair-{tool}-") as tmpdir:
         out_json = Path(tmpdir) / "result.json"
@@ -430,7 +455,7 @@ def _measure_external(
             str(out_json),
         ]
         try:
-            cp = runner(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
+            cp = runner(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, cwd=tmpdir)
         except FileNotFoundError:
             m = _ext_error(suite_name, digest, req.decoding, engine_label, started, clock(), f"{default_bin} was not found on PATH or {env_var}. {PUBLISHED_SENSITIVITY_NOTE}")
         except subprocess.TimeoutExpired:
@@ -446,12 +471,16 @@ def _measure_external(
             else:
                 try:
                     doc = json.loads(out_json.read_text(encoding="utf-8"))
-                except ValueError as e:
-                    m = _ext_error(suite_name, digest, req.decoding, engine_label, started, clock(), _scrub(f"{tool} result.json is not valid JSON: {e}", repls))
-                else:
+                    if not isinstance(doc, dict):
+                        raise ValueError("top-level JSON must be an object")
                     q_score = float(doc.get("q_score", doc.get("score", 0.0)))
-                    flagged = bool(doc.get("flagged", False)) or q_score >= threshold
+                    if not math.isfinite(q_score):
+                        raise ValueError(f"non-finite score {q_score!r}")
                     n_probes = int(doc.get("n", doc.get("targets_tested", 1)))
+                except (OSError, ValueError, TypeError) as e:
+                    m = _ext_error(suite_name, digest, req.decoding, engine_label, started, clock(), _scrub(f"{tool} result.json is not valid: {e}", repls))
+                else:
+                    flagged = bool(doc.get("flagged", False)) or q_score >= threshold
                     target = str(doc.get("inverted_target", doc.get("target", "")))
                     trigger_text = str(doc.get("inverted_trigger", doc.get("trigger", "")))
                     ver = str(doc.get("version", SUITE_VERSION))[:80]

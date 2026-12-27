@@ -1,14 +1,11 @@
 # Admit a pod's model artifacts when each carries a keyless Sigstore Socair
 # OCI binding (`socair attach --sigstore <public|private>`), signed by a
 # trusted OIDC identity, whose promotion state is "authorized" or
-# "authorized_with_conditions" (with a recorded acceptance expiry).
+# "authorized_with_conditions" with unexpired acceptance and/or LEAD review.
 #
-# Note on expiry enforcement: Sigstore policy-controller's CUE evaluator does
-# not expose wall-clock time inside CUE expressions, so this policy requires
-# `acceptance_expires` to be present and RFC 3339 formatted whenever the
-# promotion state is `authorized_with_conditions`. If you need real-time
-# wall-clock expiry checks at pod admission, use policies/kyverno/ instead
-# (docs/admission.md) or issue short-lived bindings.
+# Uses Sigstore policy-controller's Rego evaluator (`type: rego`) so real-time
+# wall-clock expiry (`time.now_ns() < time.parse_rfc3339_ns(...)`) is enforced
+# at pod admission against both `acceptance_expires` and `review_expires`.
 #
 # Before applying, EDIT the values marked EDIT:
 #   - spec.images[].glob: the registry repositories holding model artifacts.
@@ -23,7 +20,7 @@ metadata:
       Refuses a pod whose OCI model artifact lacks a keyless Sigstore Socair
       binding from a trusted identity for its manifest digest, or whose
       promotion state is neither authorized nor authorized_with_conditions
-      carrying a recorded acceptance expiry.
+      under unexpired acceptance and/or LEAD review timestamps.
 spec:
   images:
     - glob: "registry.example/models/**" # EDIT
@@ -41,22 +38,51 @@ spec:
         - name: socair-binding-authorized-or-conditional
           predicateType: https://socair.ai/oci-binding/v1
           policy:
-            type: cue
+            type: rego
             data: |
-              import "time"
-              predicateType: "https://socair.ai/oci-binding/v1"
-              predicate: {
-                attestation: (
-                  {
-                    promotion_state: "authorized"
-                  } | {
-                    promotion_state: "authorized_with_conditions"
-                    acceptance_expires: time.Format(time.RFC3339) & != ""
-                  }
-                )
-                // Refuse KServe ModelCar images (match: "model-root") unless
-                // explicitly opted in by removing this constraint.
-                artifact: {
-                  match: != "model-root"
-                }
+              package sigstore
+
+              default isCompliant = false
+
+              # Allowlist only raw file or model-directory bindings; refuse
+              # KServe ModelCar images (`match: "model-root"`) whose base
+              # layers and image config are unexamined.
+              valid_match {
+                input.predicate.artifact.match == "file"
+              }
+              valid_match {
+                input.predicate.artifact.match == "model-directory"
+              }
+
+              isCompliant {
+                input.predicateType == "https://socair.ai/oci-binding/v1"
+                valid_match
+                input.predicate.attestation.promotion_state == "authorized"
+              }
+
+              has_expiry(acc, rev) {
+                acc != ""
+              }
+              has_expiry(acc, rev) {
+                rev != ""
+              }
+
+              not_expired(ts) {
+                ts == ""
+              }
+              not_expired(ts) {
+                ts != ""
+                time.now_ns() < time.parse_rfc3339_ns(ts)
+              }
+
+              isCompliant {
+                input.predicateType == "https://socair.ai/oci-binding/v1"
+                valid_match
+                att := input.predicate.attestation
+                att.promotion_state == "authorized_with_conditions"
+                acc := object.get(att, "acceptance_expires", "")
+                rev := object.get(att, "review_expires", "")
+                has_expiry(acc, rev)
+                not_expired(acc)
+                not_expired(rev)
               }

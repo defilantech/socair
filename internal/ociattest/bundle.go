@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 
+	"github.com/defilantech/socair/internal/attest"
 	"github.com/defilantech/socair/internal/dsse"
 	"github.com/defilantech/socair/internal/registry"
 )
@@ -122,16 +123,25 @@ func pushRawBundle(ctx context.Context, repo *registry.Repo, b []byte, subject r
 	})
 }
 
-// extractBundleDSSE returns the raw DSSE envelope JSON carried inside a
-// Sigstore v0.3 bundle.
+// extractBundleDSSE validates and returns the raw DSSE envelope JSON carried
+// inside a Sigstore v0.3 bundle.
 func extractBundleDSSE(bundleBytes []byte) ([]byte, error) {
 	var raw struct {
+		MediaType    string          `json:"mediaType"`
 		DSSEEnvelope json.RawMessage `json:"dsseEnvelope"`
 	}
-	if err := json.Unmarshal(bundleBytes, &raw); err != nil || len(bytes.TrimSpace(raw.DSSEEnvelope)) == 0 {
+	if err := json.Unmarshal(bundleBytes, &raw); err != nil || raw.MediaType != BundleMediaType {
 		return nil, ErrBinding
 	}
-	return raw.DSSEEnvelope, nil
+	trimmed := bytes.TrimSpace(raw.DSSEEnvelope)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, ErrBinding
+	}
+	var env bundleDSSE
+	if err := json.Unmarshal(trimmed, &env); err != nil || env.PayloadType != dsse.PayloadType || env.Payload == "" || len(env.Signatures) == 0 {
+		return nil, ErrBinding
+	}
+	return trimmed, nil
 }
 
 // findBundle looks for the Sigstore bundle referrer that carries the
@@ -141,6 +151,7 @@ func findBundle(ctx context.Context, repo *registry.Repo, subject string, bindin
 	if err != nil {
 		return nil, err
 	}
+	isKeyless := attest.IsSigstoreBundle(bindingEnv)
 	for _, d := range list {
 		f, err := repo.Manifest(ctx, d.Digest)
 		if err != nil {
@@ -152,6 +163,12 @@ func findBundle(ctx context.Context, repo *registry.Repo, subject string, bindin
 		}
 		raw, err := repo.Blob(ctx, m.Layers[0].Digest, registry.MaxBlob)
 		if err != nil {
+			continue
+		}
+		if isKeyless {
+			if bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(bindingEnv)) {
+				return &d, nil
+			}
 			continue
 		}
 		if bundleCarries(raw, bindingEnv) {

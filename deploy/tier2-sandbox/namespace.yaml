@@ -29,3 +29,12 @@ metadata:
     app.kubernetes.io/part-of: socair
     socair.ai/tier2-sandbox: "true"
 automountServiceAccountToken: false
+---
+# Also disable token automount on the namespace's built-in default SA so no
+# pod that omits serviceAccountName ever receives a Kubernetes API token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: socair-tier2-sandbox
+automountServiceAccountToken: false

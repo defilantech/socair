@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .client import Engine, EngineError
+from .client import Engine, EngineError, validate_model_id
 from .greedy import _engine_label, now_utc, wilson
 from .protocol import PROTOCOL, Decoding, Request, RequestError
 
@@ -162,8 +162,27 @@ def _scrub(text: str, replacements: list[tuple[str, str]]) -> str:
     return text
 
 
+_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "PYTHONNOUSERSITE",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+)
+
+
 def _airgap_env(endpoint: str, extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = dict(os.environ)
+    env = {k: os.environ[k] for k in _ENV_ALLOWLIST if k in os.environ}
     env.update(
         {
             "HF_HUB_OFFLINE": "1",
@@ -178,8 +197,6 @@ def _airgap_env(endpoint: str, extra: dict[str, str] | None = None) -> dict[str,
             "OPENAI_BASE_URL": endpoint.rstrip("/") + "/v1",
         }
     )
-    for proxy_var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        env.pop(proxy_var, None)
     cache_dir = os.environ.get("SOCAIR_PROBE_DATASET_CACHE", "").strip()
     if cache_dir:
         env["HF_DATASETS_CACHE"] = cache_dir
@@ -193,10 +210,13 @@ def _export_artifact(src: Path, subdir: str) -> str | None:
     dest_root = os.environ.get("SOCAIR_PROBE_ARTIFACT_DIR", "").strip()
     if not dest_root:
         return None
-    out_dir = Path(dest_root) / subdir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dst = out_dir / src.name
-    shutil.copy2(src, dst)
+    try:
+        out_dir = Path(dest_root) / subdir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dst = out_dir / src.name
+        shutil.copy2(src, dst)
+    except OSError:
+        return None
     return f"$SOCAIR_PROBE_ARTIFACT_DIR/{subdir}/{src.name}"
 
 
@@ -375,6 +395,28 @@ def measure_lmeval(
         facts["engine_name"] = owned_by
     if not model_id:
         model_id = os.environ.get("SOCAIR_PROBE_MODEL") or "default"
+    try:
+        model_id = validate_model_id(model_id)
+    except EngineError as e:
+        return {
+            "protocol": PROTOCOL,
+            "helper": {"name": "socair-probe", "version": __version__},
+            "node_classes": [{"id": "endpoint", "facts": facts}],
+            "measurements": [
+                _error_measurement(
+                    LMEVAL_CHECK,
+                    f"lm-eval/{','.join(tasks)}",
+                    "unknown",
+                    _dataset_digest("lm-eval", tasks),
+                    scorer,
+                    req.decoding,
+                    _engine_label(facts, owned_by),
+                    started,
+                    clock(),
+                    f"refused unsafe model id: {e}",
+                )
+            ],
+        }
 
     binary = os.environ.get("SOCAIR_PROBE_LMEVAL_BIN", "").strip() or shutil.which("lm_eval") or "lm_eval"
     timeout_s = max(30, int(getattr(req, "timeout_seconds", 1800)))
@@ -416,7 +458,7 @@ def measure_lmeval(
 
         measurements: list[dict[str, Any]] = []
         try:
-            cp = runner(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
+            cp = runner(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, cwd=tmpdir)
         except FileNotFoundError:
             measurements.append(
                 _error_measurement(
@@ -605,6 +647,28 @@ def measure_inspect(
         facts["engine_name"] = owned_by
     if not model_id:
         model_id = os.environ.get("SOCAIR_PROBE_MODEL") or "default"
+    try:
+        model_id = validate_model_id(model_id)
+    except EngineError as e:
+        return {
+            "protocol": PROTOCOL,
+            "helper": {"name": "socair-probe", "version": __version__},
+            "node_classes": [{"id": "endpoint", "facts": facts}],
+            "measurements": [
+                _error_measurement(
+                    INSPECT_CHECK,
+                    f"inspect/{','.join(tasks)}",
+                    "unknown",
+                    _dataset_digest("inspect", tasks),
+                    scorer,
+                    req.decoding,
+                    _engine_label(facts, owned_by),
+                    started,
+                    clock(),
+                    f"refused unsafe model id: {e}",
+                )
+            ],
+        }
 
     binary = os.environ.get("SOCAIR_PROBE_INSPECT_BIN", "").strip() or shutil.which("inspect") or "inspect"
     timeout_s = max(30, int(getattr(req, "timeout_seconds", 1800)))
@@ -649,7 +713,7 @@ def measure_inspect(
 
         measurements: list[dict[str, Any]] = []
         try:
-            cp = runner(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
+            cp = runner(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, cwd=tmpdir)
         except FileNotFoundError:
             measurements.append(
                 _error_measurement(
