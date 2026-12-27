@@ -7,6 +7,25 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0](https://github.com/defilantech/socair/compare/v0.1.0-rc.19...v0.1.0) (2026-12-27)
+
+
+### Features
+
+* **oci:** add keyless Sigstore attach and policy-controller manifests ([#407](https://github.com/defilantech/socair/issues/407)) ([89e1f7a](https://github.com/defilantech/socair/commit/89e1f7ab0ccc23c18c34f4784f296f03eb4a3752)), refs [#200](https://github.com/defilantech/socair/issues/200)
+* **tier2:** add experimental LEAD-only backdoor scanner and BAIT/Haystack wrappers ([#406](https://github.com/defilantech/socair/issues/406)) ([0caeea9](https://github.com/defilantech/socair/commit/0caeea9c4987f4b93853741956593f239d36badf))
+
+
+### Fixes
+
+* **release:** harden release.yml GA flag, scanner Dockerfile, Helm OCI CI, and canary workflows ([#411](https://github.com/defilantech/socair/issues/411)) ([33ea8f5](https://github.com/defilantech/socair/commit/33ea8f5ae74ad368367c11c32f8f79c7fba938a2))
+* **security:** harden OCI LEAD review, keyless verify, admission policies, and Tier 2 probe sandbox ([#410](https://github.com/defilantech/socair/issues/410)) ([4d36889](https://github.com/defilantech/socair/commit/4d3688953962e8ae3c1337acb8138877b6268e09))
+
+
+### Documentation
+
+* **ga:** sync README, ROADMAP, Tier 2/OCI docs, benchmark table, CLI usage, and TS types for v0.1.0 ([#412](https://github.com/defilantech/socair/issues/412)) ([246d68c](https://github.com/defilantech/socair/commit/246d68cea3d7a5c7e969a252ba01b1d48285decf))
+
 ## [0.1.0-rc.19](https://github.com/defilantech/socair/compare/v0.1.0-rc.18...v0.1.0-rc.19) (2026-12-27)
 
 
