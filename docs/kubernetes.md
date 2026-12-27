@@ -53,8 +53,7 @@ kubectl -n socair port-forward deploy/intake-socair 8080:8080
 ```
 
 and open <http://127.0.0.1:8080>. The chart's [README](../charts/socair/README.md)
-lists every value. While releases are pre-releases, name the version: Helm
-lists a pre-release only with `--devel`. The same chart is at
+lists every value. The same chart is at
 `oci://ghcr.io/defilantech/charts/socair` for a cluster that pulls from an
 OCI registry
 (`gh attestation verify oci://ghcr.io/defilantech/charts/socair:$V --repo defilantech/socair`).

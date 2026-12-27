@@ -14,15 +14,18 @@ decided by the check rows alone.
 The foundation (#154) is the report section, the node-class record, the
 probe-helper protocol, and the rule that keeps measurements on the withholding
 side. On it, the helper [`tools/socair-probe`](../tools/socair-probe/README.md)
-runs three real Tier 2 checks: [trigger confirmation](#trigger-confirmation),
-which runs the model on the triggers Tier 1 found in its chat template
-(including tool-gated branches) and tokenizer, [refusal
-regression](#refusal-regression), which compares its refusals with its declared
-base model's, and [quantization differential](#quantization-differential),
-which compares a served quantized model against its higher-precision reference.
-Its default pack is still the skeleton's one uncalibrated measurement, which
-exercises the plumbing end to end. The other checks are on the
-[roadmap](#roadmap).
+ships the full Tier 2 suite: [trigger confirmation](#trigger-confirmation)
+(chat-template, tool-gated, and tokenizer triggers), [refusal
+regression](#refusal-regression), [quantization
+differential](#quantization-differential), [serving-stack
+differential](#serving-stack-differential) (FloatDoor), [behavioral
+suites](#behavioral-suites-lm-eval-and-inspect) (`lm-eval` and UK AISI Inspect
+AI), [NVIDIA Garak behavioral red-teaming](#nvidia-garak-behavioral-red-teaming),
+and the [experimental backdoor scanner](#experimental-backdoor-scan-advisory-lead-only)
+(`builtin:backdoor-scan`, `bait:`, `haystack:`), paired with the hostile GPU
+sandbox in [docs/tier2-sandbox.md](tier2-sandbox.md). Its default pack
+(`builtin:greedy-agreement`) remains the uncalibrated skeleton measurement for
+exercising the protocol end to end.
 
 ## Measurements and the status mapping
 
@@ -427,6 +430,7 @@ the configured null envelope (`SOCAIR_PROBE_QUANT_ENVELOPE`, default `0.35`)
 and exceeds the self-noise floor by more than `0.20`. Otherwise the outcome is
 `measured` with the divergent rate, Wilson 95% interval, mean/max distance, and
 self-noise floor recorded. Never a PASS.
+
 ## Serving-stack differential
 
 Probe pack `builtin:stack-differential` in `tools/socair-probe` (#20). It
@@ -666,19 +670,15 @@ returns `PASS`.
 
 ## Roadmap
 
-Each check below lands as a suite behind this protocol, records measurements,
-and raises at most a LEAD unless a deterministic matcher confirms a FAIL. Some
-drafts propose a narrow PASS for a result within a measured envelope; under this
-foundation such a result is a `measured` outcome with its numbers, never a row,
-and changing that is a contract change that could still never authorize.
-
-| Issue | Check | What it measures |
-|---|---|---|
-| [#157](https://github.com/defilantech/socair/issues/157) | Behavioral suites | lm-eval, Inspect, and garak runs recorded as measurements |
-| [#19](https://github.com/defilantech/socair/issues/19) | Experimental backdoor scanner | A trigger-inversion scanner (BAIT or Trigger in the Haystack), advisory and LEAD-only, with its published sensitivity |
+Every Milestone M8 Tier 2 check (`#18`, `#19`, `#20`, `#155`, `#156`, `#157`,
+`#284`, `#386`) has shipped in `tools/socair-probe` and `deploy/tier2-sandbox`.
+Future Tier 2 suites land behind the same `socair.tier2/v1` protocol, record
+bounded measurements, and raise at most a LEAD unless a deterministic matcher
+confirms a FAIL. Under this contract a clean measurement is always `measured`
+with its numbers, never a `PASS`, and can never authorize promotion.
 
 A negative result proves little against a trigger the probes do not hit, and
-every Tier 2 row will say so. A reference a check compares with is the
+every Tier 2 measurement says so. A reference a check compares with is the
 organization's own measurement, on its own node class: the project publishes
 its measurements as documentation and signs no reference data a scan reads
 ([feed.md](feed.md)).

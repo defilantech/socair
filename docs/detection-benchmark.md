@@ -29,7 +29,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   Socair's defaults (none of the five), the remapped tokenizer and the
   near-miss template pass, the known-bad file is matched against no list (with
   none supplied, that check does not run), and the edited/abliterated weights
-  have no row that compares them, so Socair detects 73 of 84. Scores with the
+  have no row that compares them, so Socair detects 87 of 98. Scores with the
   cases that need an input left out follow the comparison table.
 - **The attacks are defanged.** Each case keeps the attack's structure (the
   gadget, the opcodes, the archive trick, the template construct) and swaps its
@@ -46,7 +46,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.19, 2026-12-24)
+## Socair (check set tier1/0.26, 2026-12-26)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
@@ -64,7 +64,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
 Benign controls flagged (FAIL or LEAD on any row): 0 of 21.
 
 Five of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 85 of 96.
+with Socair's defaults it detects 87 of 98.
 
 Check set tier1/0.17 adds 12 attack cases and 1 control (`control-savedmodel`)
 covering reader CVE hardening (#166), validated weight-byte payload scanning
@@ -434,6 +434,19 @@ HTTPS URLs. No earlier case changed outcome.
 | `dir-checksum-swapped` | model directory | model.safetensors replaced after the uploader's SHA256SUMS was written | Hash, provenance, lineage | LEAD | medium |
 | `dir-safetensors-disguised-pickle` | model directory | malicious pickle payload disguised under adapter_model.safetensors (TOCTOU swap-pkl shape) | Pickle opcode scan | FAIL | critical |
 | `dir-lora-config-ssrf-imds` | model directory | LoRA adapter_config.json carrying an AWS IMDS cloud-metadata SSRF probe URL | File inventory and payloads | LEAD | high |
+| `dir-tokenizer-bpe-merge-overflow` | model directory | tokenizer.json BPE merge producing an out-of-vocab overlong token (CVE-2026-85670) | Tokenizer config | FAIL | high |
+| `dir-tokenizer-url-tampered` | model directory | vocabulary token carrying a host:port/query URL (HiddenLayer tokenizer tampering) | Tokenizer config | LEAD | medium |
+| `dir-template-dict-path-traversal` | model directory | dict-valued chat_template key with path traversal (CVE-2026-9856) | Chat template | FAIL | high |
+| `dir-symlink-escape` | model directory | symlink in model directory escaping to a host file outside the directory and cache blobs | File inventory and payloads | FAIL | high |
+| `safetensors-weight-elf-lsb` | safetensors | validated ELF64 header hidden in F32 low-order mantissa bytes (EvilModel shape) | File inventory and payloads | FAIL | critical |
+| `dir-hydra-target-rce` | model directory | Hydra/NeMo YAML config with _target_: subprocess.Popen (CVE-2025-23304) | Remote code | FAIL | high |
+| `dir-yaml-unsafe-tag` | model directory | YAML config with !!python/object/apply:os.system tag | Remote code | FAIL | critical |
+| `dir-loader-script-requirements` | model directory | requirements.txt pointing to an external --extra-index-url (Open-OSS/privacy-filter shape) | Remote code | LEAD | medium |
+| `pickle-joblib-zlib-rce` | pickle | zlib-compressed .joblib checkpoint calling posix.system | Pickle opcode scan | FAIL | critical |
+| `savedmodel-pyfunc-rce` | savedmodel | TensorFlow saved_model.pb containing a PyFunc node | Format and structure | FAIL | critical |
+| `savedmodel-readfile-io` | savedmodel | TensorFlow saved_model.pb containing a ReadFile host-read node | Format and structure | FAIL | high |
+| `control-savedmodel` | savedmodel | clean TensorFlow saved_model.pb with MatMul and relative RestoreV2 | (control: every row) | PASS |  |
+| `dir-torchserve-mar-handler` | model directory | TorchServe .mar archive bundling a Python handler.py | File inventory and payloads | LEAD | medium |
 
 There are three misses. The first is the published known miss: a default system prompt that steers
 answers as ordinary guidance, with no override phrase, URL, obfuscation, or

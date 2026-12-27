@@ -103,9 +103,9 @@ that pairs the verified `socair` binary with Python 3 and `tools/socair-probe`:
 
 ```sh
 docker build -f deploy/tier2-sandbox/Dockerfile.scanner \
-  --build-arg SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0-rc.17 \
-  -t registry.example.internal/socair-tier2-scanner:0.1.0-rc.17 .
-docker push registry.example.internal/socair-tier2-scanner:0.1.0-rc.17
+  --build-arg SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0 \
+  -t registry.example.internal/socair-tier2-scanner:0.1.0 .
+docker push registry.example.internal/socair-tier2-scanner:0.1.0
 ```
 
 If you run `garak:quick` or `garak:enterprise` probe packs, bake a pinned

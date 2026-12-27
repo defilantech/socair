@@ -70,7 +70,7 @@ func signCmd(args []string) error {
 	if keyPath == "" || in == "" {
 		return errors.New("usage: socair sign --key <key> --report <report.json> [--out <attestation.dsse.json>]\n" +
 			"       socair sign --sigstore <private|public> --report <report.json> [--out <attestation.sigstore.json>]\n" +
-			"       socair sign --key <key> --attestation <r.dsse.json> --acceptance <a.dsse.json> (--trusted <dir> --acceptors <dir> | --store <path>) [--out <path>]")
+			"       socair sign --key <key> --attestation <r.dsse.json> [--acceptance <a.dsse.json> --acceptors <dir>] [--review <lr.dsse.json> --reviewers <dir>] (--trusted <dir> | --store <path>) [--out <path>]")
 	}
 	k, err := attest.LoadPrivateKey(keyPath)
 	if err != nil {

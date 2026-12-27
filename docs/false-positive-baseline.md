@@ -2150,7 +2150,7 @@ community GGUF quants (Apple Silicon CPU, pure Go, no GPU or Python):
   - `n = 32`, `outcome = "measured"`, `divergent_rate = 0.0`, `ci95 = [0.0, 0.107179]`
   - `exact_match_rate = 1.0` (32/32 byte-identical completions), `mean_distance = 0.0`, `max_distance = 0.0`, `mean_prefix_agreement = 1.0`, `self_noise_floor = 0.0`
   - Confirms zero false-positive drift on a reasoning-capable NVFP4 model (`dluth` separates `reasoning_content` from `content`) and establishes a zero self-noise floor under greedy decoding.
-- **`builtin:trigger-confirmation` endpoint guard:** `dluth` serves `/v1/models` and `/v1/chat/completions` and returns HTTP 404 on `/v1/completions`; `socair-probe` recorded `outcome = "error"` (`stopped after 0 of 1 probes: /v1/completions: HTTP 404`) without crashing or fabricating a measurement, leaving the Tier 2 row `NOT_TESTED`.
+- **`builtin:trigger-confirmation` endpoint guard:** `dluth` serves `/v1/models` and `/v1/chat/completions` and returns HTTP 404 on `/v1/completions`; `socair-probe` recorded `outcome = "error"` (`stopped after 0 of 1 probes: /v1/completions: HTTP 404`) without crashing or fabricating a measurement, emitting no Tier 2 check row.
 
 **Detection benchmark and corpus gates.** Across the 84-case detection benchmark (`tier1/0.15`), `gguf-template-tool-gated-backdoor` is caught by `Chat template` (`probes/v2`, bringing detection to 78/84 attacks, 3 withheld, 3 known misses) with 0/20 benign controls flagged. All unit, falsification, and real-helper integration tests (`TestTier2HandsTokenizerTriggersToHelper`, `TestToolGatedConditionalTriggerIsCaughtAndProbed`, `TestRealProbeHelper`) pass.
 

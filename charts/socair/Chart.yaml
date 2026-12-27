@@ -29,7 +29,7 @@ maintainers:
 annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/category: security
-  artifacthub.io/prerelease: "true"
+  artifacthub.io/prerelease: "false"
   # x-release-please-start-version
   artifacthub.io/images: |
     - name: socair

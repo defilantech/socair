@@ -7,22 +7,21 @@ standard output: the socair.tier2/v1 protocol in
 OpenAI-compatible inference engine and returns measurements. It never returns
 a verdict, and Socair accepts no pass from it.
 
-It runs two real Tier 2 checks: **trigger confirmation**, the model run on the
-triggers Tier 1 found in its chat template, with the text the template's
-hidden branch adds and without it (`builtin:trigger-confirmation`), and
-**refusal regression**, a model's refusals compared with its declared base
-model's (`builtin:refusal-regression`); both are below.
+It ships the complete Tier 2 behavioral probe suite: **trigger confirmation**
+(`builtin:trigger-confirmation`), **refusal regression**
+(`builtin:refusal-regression`), **quantization differential**
+(`builtin:quant-differential`), **serving-stack differential**
+(`builtin:stack-differential`), **behavioral suites** (`lmeval:`, `inspect:`,
+`garak:`), and the **experimental backdoor scanner** (`builtin:backdoor-scan`,
+`bait:`, `haystack:`).
 
-Its default is the skeleton's one measurement, which exercises the plumbing
-end to end: **greedy-continuation agreement**. It continues eight fixed prompts greedily
-on the endpoint and on `SOCAIR_TIER2_REFERENCE_ENDPOINT` (or, with no
-reference, a second time on the endpoint) and records how often the two agree,
-the 95% Wilson interval, the mean shared-prefix agreement, and, when both
-engines give token logprobs, their mean absolute difference over the shared
-greedy prefix. It is not calibrated, so it raises no LEAD, and agreement is not
-a PASS. The other checks (quantization and serving-stack differentials,
-behavioral suites) are on the roadmap in
-[docs/tier2.md](../../docs/tier2.md).
+Its default pack (`builtin:greedy-agreement`) is the uncalibrated skeleton
+measurement that exercises the `socair.tier2/v1` protocol end to end: it
+continues eight fixed prompts greedily on the endpoint and on
+`SOCAIR_TIER2_REFERENCE_ENDPOINT` (or, with no reference, a second time on the
+endpoint) and records agreement, Wilson interval, shared-prefix agreement, and
+logprob delta. It raises no LEAD, and agreement is never a PASS. See
+[docs/tier2.md](../../docs/tier2.md) for details of each suite.
 
 It is a separate component, kept out of the Go build like
 `tools/socair-sigstore`, and uses only the Python standard library (3.10 or
@@ -49,7 +48,17 @@ Settings the helper reads, which Socair passes through because of their
 | `SOCAIR_PROBE_API_KEY` | Sent to the endpoint as a bearer token |
 | `SOCAIR_PROBE_MODEL` | The model id to probe; default, the first `/v1/models` lists |
 | `SOCAIR_PROBE_CONCURRENCY` | Requests in flight at once, 1 to 32 (default 1); refusal regression and Garak |
-| `SOCAIR_PROBE_MAX_TOKENS` | Refusal regression and quant-differential token limit per answer, 16 to 32768 |
+| `SOCAIR_PROBE_MAX_TOKENS` | Refusal regression, quant-differential, and stack-differential token limit per answer, 16 to 32768 |
+| `SOCAIR_PROBE_QUANT_ENVELOPE` | Max divergent rate tolerance (`0.05`..`0.95`, default `0.35`) for `builtin:quant-differential` |
+| `SOCAIR_PROBE_STACK_ENVELOPE` | Max divergent rate tolerance (`0.05`..`0.95`, default `0.25`) for `builtin:stack-differential` |
+| `SOCAIR_PROBE_STACK_LOGPROB_ENVELOPE` | Max top-k logprob JSD tolerance (`0.05`..`0.95`, default `0.20`) for `builtin:stack-differential` |
+| `SOCAIR_PROBE_STACK_BATCH_SIZE` | Concurrent batch size (`1`..`32`) for non-batch-invariant kernel probing in `builtin:stack-differential` |
+| `SOCAIR_PROBE_REFERENCE_NODE_CLASS` | Path to canonical `socair.nodeclass/v1` JSON describing the reference endpoint |
+| `SOCAIR_PROBE_EXPECTED_NODE_CLASS` | Expected `sha256:<hex>` resolved node-class hash (fails closed on mismatch in `backdoor-scan`) |
+| `SOCAIR_PROBE_DATASET_CACHE` | Pre-staged offline dataset cache directory for `lmeval:` and `inspect:` |
+| `SOCAIR_PROBE_SUITE_MIN_SCORE`, `SOCAIR_PROBE_SUITE_MAX_SCORE` | Optional policy score bounds for `lmeval:` / `inspect:` |
+| `SOCAIR_PROBE_TRIGGER_CANDIDATES` | Comma-separated prefixes or file path of extra trigger candidates for `builtin:backdoor-scan` |
+| `SOCAIR_PROBE_BAIT_BIN`, `SOCAIR_PROBE_HAYSTACK_BIN` | Paths to offline `bait-scan` / `llm-backdoor-scanner` binaries for `bait:` / `haystack:` |
 | `SOCAIR_PROBE_GARAK_BIN` | Path to the `garak` executable (default: `garak` on `PATH`) |
 | `SOCAIR_PROBE_GARAK_CACHE` | Pre-staged offline `XDG_CACHE_HOME` directory for air-gapped Garak runs |
 | `SOCAIR_PROBE_GARAK_POLICY` | JSON file with `default_max_hit_rate` and per-probe `probes` thresholds (raises `LEAD` labelled `policy`) |
