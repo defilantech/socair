@@ -350,6 +350,7 @@ func TestCleanNumericTensorsNotFlaggedAsPrintableRun(t *testing.T) {
 			{"wide 0x44..0x78", 0x44, 0x78},
 			{"high 0x51..0x7e", 0x51, 0x7e},
 			{"low-pos 0x20..0x48", 0x20, 0x48},
+			{"gate-proj 0x35..0x6f", 0x35, 0x6f},
 		}
 		for idx, b := range bands {
 			rng := rand.New(rand.NewSource(int64(387 + idx)))
@@ -365,6 +366,25 @@ func TestCleanNumericTensorsNotFlaggedAsPrintableRun(t *testing.T) {
 			if r.Status != checks.Pass {
 				t.Errorf("%s: F8_E4M3 scale tensor flagged: status %s findings %+v (%s)", b.name, r.Status, r.Findings, r.Notes)
 			}
+		}
+
+		// Models layers.20.self_attn.k_proj.weight_scale (F8_E4M3 bimodal
+		// channels around 0x50..0x58 'P'..'X' and 0x66..0x6d 'f'..'m' plus '_',
+		// 100% Base64-alphabet characters with 0 digits).
+		rng := rand.New(rand.NewSource(3871))
+		bimodal := make([]byte, 16384)
+		for i := range bimodal {
+			if rng.Intn(3) == 0 {
+				bimodal[i] = byte('P' + rng.Intn(10))
+			} else if rng.Intn(40) == 0 {
+				bimodal[i] = '_'
+			} else {
+				bimodal[i] = byte('f' + rng.Intn(10))
+			}
+		}
+		p := writeSafetensorsWithData(t, bimodal)
+		if r := Inspect(p, Options{ArtifactOnly: true, ScanWeights: true}); r.Status != checks.Pass {
+			t.Errorf("bimodal k_proj F8_E4M3 scales flagged: status %s findings %+v (%s)", r.Status, r.Findings, r.Notes)
 		}
 	})
 

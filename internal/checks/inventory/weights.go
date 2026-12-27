@@ -661,7 +661,7 @@ func isPayloadLikeASCII(w []byte, minDistinct int) bool {
 // 'a'..'z' with heavy '\', '^', '`' density and zero low-ASCII delimiters).
 func matchesPayloadAlphabet(w []byte, ent float64) bool {
 	n := len(w)
-	var ws, lower, upper, digit, hexOK, b64OK, lowSyntax, rareNoise int
+	var ws, lower, upper, digit, hexOK, b64OK, coreSyntax, lowSyntax, rareNoise int
 	for _, c := range w {
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
@@ -686,11 +686,16 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 			b64OK++
 		case c == '+' || c == '/' || c == '=' || c == '_' || c == '-':
 			b64OK++
-			if c == '/' || c == '=' {
+			if c == '/' {
+				coreSyntax++
+				lowSyntax++
+			} else if c == '=' {
 				lowSyntax++
 			}
-		case c == '(' || c == ')' || c == ':' || c == ';' || c == '.' ||
-			c == ',' || c == '"' || c == '\'' || c == '<' || c == '>':
+		case c == '(' || c == ')' || c == '.' || c == ',' || c == '"' || c == '\'':
+			coreSyntax++
+			lowSyntax++
+		case c == ':' || c == ';' || c == '<' || c == '>':
 			lowSyntax++
 		case c == '\\' || c == '^' || c == '`' || c == '~':
 			rareNoise++
@@ -700,20 +705,14 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 	if hexOK == n && ent >= 3.2 {
 		return true
 	}
-	// 2. Pure Base64 / Base64url payload with mixed character classes.
-	if b64OK == n && ent >= 4.0 {
-		classes := 0
-		if upper > 0 {
-			classes++
-		}
-		if lower > 0 {
-			classes++
-		}
-		if digit > 0 {
-			classes++
-		}
+	// 2. Pure Base64 / Base64url payload with all three alphanumeric classes
+	// (uppercase, lowercase, and >= 2% digits). Real Base64 of binary,
+	// compressed, or text data contains ~9-16% digits, whereas F8_E4M3
+	// attention weight_scale tensors spanning 0x47..0x73 ('G'..'Z', '_',
+	// 'a'..'s') have 0 digits.
+	if b64OK == n && ent >= 4.0 && upper > 0 && lower > 0 && digit*50 >= n {
 		maxClass := max(upper, max(lower, digit))
-		if classes >= 2 && maxClass*100 <= n*85 {
+		if maxClass*100 <= n*85 {
 			return true
 		}
 	}
@@ -728,10 +727,12 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 	if ws*50 >= n && (lower*5 >= n || (upper*2 >= n && ws*25 >= n)) {
 		return true
 	}
-	// Minified zero-space code, JSON, or URL list: >= 20% lowercase plus
-	// >= 4% low-ASCII code/data delimiters (0x22..0x3e: () : ; . , " ' < > / =),
-	// excluding '[' ']' '{' '}' alone which sit inside F8_E4M3's 0x50..0x7e band.
-	if lower*5 >= n && lowSyntax*25 >= n {
+	// Minified zero-space code, JSON, or URL list: >= 20% lowercase,
+	// >= 4% low-ASCII code/data delimiters (0x22..0x3e), and >= 2% core
+	// code punctuation in 0x22..0x2f ('(', ')', '.', ',', '"', '\'', '/').
+	// F8_E4M3 gate_proj weight_scale tensors spanning 0x35..0x6f hit
+	// 0x3a..0x3e (':', ';', '<', '=', '>') with zero 0x22..0x2f punctuation.
+	if lower*5 >= n && lowSyntax*25 >= n && coreSyntax*50 >= n {
 		return true
 	}
 	return false
