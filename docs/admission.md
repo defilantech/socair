@@ -307,22 +307,31 @@ and planned for removal in 1.20
 
 ## Sigstore policy-controller
 
-Not served. For an authority with a key, policy-controller v0.15.1 reads only
-cosign's legacy `sha256-<hex>.att` tag, and refuses the bundle format: "when
-using the new bundle format, the authority must be keyless"
-([validator.go](https://github.com/sigstore/policy-controller/blob/v0.15.1/pkg/webhook/validator.go)).
-That is unchanged on its main branch at
-[`80f7d39`](https://github.com/sigstore/policy-controller/blob/80f7d397114c443f49915cd03c8f9fff70a5924a/pkg/webhook/validator.go)
-(2026-10-02), where a `TODO` notes it. Either of these would close the gap:
+Clusters running [Sigstore `policy-controller`](https://github.com/sigstore/policy-controller)
+can enforce Socair bindings using the `ClusterImagePolicy` manifests in
+[`policies/sigstore-policy-controller`](../policies/sigstore-policy-controller)
+(`socair-model-authorized.yaml` and `socair-model-authorized-with-conditions.yaml`),
+paired with keyless Sigstore bindings pushed by `socair attach --sigstore`:
 
-- policy-controller verifying a key-signed bundle, which is its open `TODO`;
-  nothing on Socair's side changes;
-- Socair writing cosign's legacy attestation tag too. It is cosign's tag,
-  shared with every cosign attestation of the image, and appending to it
-  means rewriting another tool's data, so it is not done.
+```
+socair attach registry.example/models/tiny@sha256:<manifest> \
+  --attestation report.dsse.json \
+  --sigstore public \
+  --trusted operator.pub
+```
 
-Signing the binding keylessly (Fulcio and Rekor) would also satisfy
-policy-controller, and would give up offline signing.
+(or `--sigstore private --fulcio-url ... --rekor-url ... --trusted-root ...`
+for an internal Fulcio/Rekor deployment).
+
+Why keyless is required for `policy-controller` v0.15.1: for a static key
+authority, `policy-controller` reads only cosign's legacy `sha256-<hex>.att`
+tag and refuses the OCI 1.1 Sigstore bundle format ("when using the new bundle
+format, the authority must be keyless",
+[validator.go](https://github.com/sigstore/policy-controller/blob/v0.15.1/pkg/webhook/validator.go)).
+For air-gapped clusters that require offline Ed25519 `--key` bindings, or that
+need image-volume (`spec.volumes[].image`), `oci://` argument extraction, or
+wall-clock `acceptance_expires` enforcement, use the Kyverno policies in
+[`policies/kyverno`](../policies/kyverno).
 
 ## Testing
 

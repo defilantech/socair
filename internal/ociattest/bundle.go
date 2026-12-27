@@ -95,6 +95,12 @@ func pushBundle(ctx context.Context, repo *registry.Repo, bindingEnv []byte, sub
 	if err != nil {
 		return registry.Descriptor{}, "", err
 	}
+	return pushRawBundle(ctx, repo, b, subject, created)
+}
+
+// pushRawBundle pushes a pre-signed Sigstore v0.3 bundle (key-based or
+// keyless Fulcio/Rekor) as an OCI referrer of subject.
+func pushRawBundle(ctx context.Context, repo *registry.Repo, b []byte, subject registry.Descriptor, created string) (registry.Descriptor, string, error) {
 	layer, err := repo.PushBlob(ctx, b)
 	if err != nil {
 		return registry.Descriptor{}, "", err
@@ -114,6 +120,18 @@ func pushBundle(ctx context.Context, repo *registry.Repo, bindingEnv []byte, sub
 			AnnotationBundlePredicateType:      BindingPredicateType,
 		},
 	})
+}
+
+// extractBundleDSSE returns the raw DSSE envelope JSON carried inside a
+// Sigstore v0.3 bundle.
+func extractBundleDSSE(bundleBytes []byte) ([]byte, error) {
+	var raw struct {
+		DSSEEnvelope json.RawMessage `json:"dsseEnvelope"`
+	}
+	if err := json.Unmarshal(bundleBytes, &raw); err != nil || len(bytes.TrimSpace(raw.DSSEEnvelope)) == 0 {
+		return nil, ErrBinding
+	}
+	return raw.DSSEEnvelope, nil
 }
 
 // findBundle looks for the Sigstore bundle referrer that carries the

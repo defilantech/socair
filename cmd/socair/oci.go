@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	attachUsage    = "usage: socair attach <registry/repository:tag|@sha256:digest> --attestation <r.dsse.json> --key <operator.key> (--trusted <key.pub|dir> | --store <path>) [--acceptors <key.pub|dir>] [--model-root <dir>]"
+	attachUsage    = "usage: socair attach <registry/repository:tag|@sha256:digest> --attestation <r.dsse.json> (--key <operator.key> | --sigstore <private|public>) (--trusted <key.pub|dir> | --store <path>) [--acceptors <key.pub|dir>] [--model-root <dir>]"
 	ociVerifyUsage = "usage: socair verify <registry/repository:tag|@sha256:digest> (--trusted <key.pub|dir> | --store <path>) [--acceptors <key.pub|dir>]"
 )
 
@@ -66,11 +66,15 @@ func acceptorKeys(fs *flagSet) (attest.Keyring, error) {
 // a referrer.
 func attachCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptors", "attestation", "key", "model-root", "store", "trusted"); err != nil {
+	if err := fs.allow("acceptors", "attestation", "fulcio-url", "key", "model-root", "oidc-token", "rekor-url", "sigstore", "sigstore-bin", "skip-tlog", "store", "trusted", "trusted-root", "tsa-url"); err != nil {
 		return err
 	}
-	if len(fs.pos) != 1 || fs.val("attestation") == "" || fs.val("key") == "" {
+	sigstoreMode := fs.val("sigstore")
+	if len(fs.pos) != 1 || fs.val("attestation") == "" || (fs.val("key") == "" && sigstoreMode == "") {
 		return errors.New(attachUsage)
+	}
+	if fs.val("key") != "" && sigstoreMode != "" {
+		return errors.New("pass either --key (offline Ed25519) or --sigstore <private|public>, not both")
 	}
 	ref, err := registry.ParseReference(fs.pos[0])
 	if err != nil {
@@ -80,9 +84,43 @@ func attachCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	k, err := attest.LoadPrivateKey(fs.val("key"))
-	if err != nil {
-		return err
+	var k *attest.PrivateKey
+	var sigOpts *attest.SigstoreSignOptions
+	if sigstoreMode != "" {
+		if sigstoreMode != attest.SigstoreModePublic && sigstoreMode != attest.SigstoreModePrivate {
+			return fmt.Errorf("invalid --sigstore mode %q: want %q or %q", sigstoreMode, attest.SigstoreModePrivate, attest.SigstoreModePublic)
+		}
+		fulcioURL := fs.val("fulcio-url")
+		if fulcioURL == "" {
+			fulcioURL = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_FULCIO_URL"))
+		}
+		rekorURL := fs.val("rekor-url")
+		if rekorURL == "" {
+			rekorURL = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_REKOR_URL"))
+		}
+		tsaURL := fs.val("tsa-url")
+		if tsaURL == "" {
+			tsaURL = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_TSA_URL"))
+		}
+		trustedRoot := fs.val("trusted-root")
+		if trustedRoot == "" {
+			trustedRoot = strings.TrimSpace(os.Getenv("SOCAIR_SIGSTORE_TRUSTED_ROOT"))
+		}
+		sigOpts = &attest.SigstoreSignOptions{
+			Mode:        sigstoreMode,
+			HelperBin:   fs.val("sigstore-bin"),
+			OIDCToken:   fs.val("oidc-token"),
+			FulcioURL:   fulcioURL,
+			RekorURL:    rekorURL,
+			TSAURL:      tsaURL,
+			TrustedRoot: trustedRoot,
+			SkipTlog:    fs.val("skip-tlog") == "true",
+		}
+	} else {
+		k, err = attest.LoadPrivateKey(fs.val("key"))
+		if err != nil {
+			return err
+		}
 	}
 	ring, names, err := signerKeys(fs)
 	if err != nil {
@@ -101,13 +139,17 @@ func attachCmd(args []string) error {
 		return errors.New("--model-root needs a directory, such as models (KServe's)")
 	}
 	a, err := ociattest.Attach(context.Background(), c, ref, env, ociattest.AttachOptions{
-		Key: k, Trusted: ring, Names: names, Acceptors: acceptors, ToolVersion: "socair " + engine.Version,
+		Key: k, Sigstore: sigOpts, Trusted: ring, Names: names, Acceptors: acceptors, ToolVersion: "socair " + engine.Version,
 		Map: ociattest.MapOptions{ModelRoot: root},
 	})
 	if err != nil {
 		return err
 	}
-	printAttached(os.Stdout, a, k.ID)
+	keyID := ""
+	if k != nil {
+		keyID = k.ID
+	}
+	printAttached(os.Stdout, a, keyID)
 	return nil
 }
 
@@ -117,9 +159,13 @@ func printAttached(w io.Writer, a *ociattest.Attached, keyID string) {
 	fmt.Fprintf(w, "  attestation for %s (sha256:%s), issued by %s, promotion %s\n",
 		b.Attestation.SubjectName, b.Attestation.SubjectSHA256, b.Attestation.Issuer, b.Attestation.PromotionState)
 	fmt.Fprintf(w, "  bound: %s\n", describeMatch(b.Artifact.Match, b.Artifact.ModelRoot, b.Artifact.Layers))
-	fmt.Fprintf(w, "  binding signed with key %s (%s)\n", attest.ShortID(keyID), ociattest.BindingPredicateType)
+	if a.SignerIdentity != "" {
+		fmt.Fprintf(w, "  binding signed via Sigstore keyless as %s (%s)\n", a.SignerIdentity, ociattest.BindingPredicateType)
+	} else {
+		fmt.Fprintf(w, "  binding signed with key %s (%s)\n", attest.ShortID(keyID), ociattest.BindingPredicateType)
+	}
 	fmt.Fprintf(w, "  Socair referrer %s, via the %s\n", a.Referrer.Digest, a.Via)
-	fmt.Fprintf(w, "  Sigstore bundle referrer %s, via the %s (what cosign verify-attestation and Kyverno read)\n", a.Bundle.Digest, a.BundleVia)
+	fmt.Fprintf(w, "  Sigstore bundle referrer %s, via the %s (what cosign verify-attestation, Kyverno, and policy-controller read)\n", a.Bundle.Digest, a.BundleVia)
 	fmt.Fprintf(w, "  not covered: the manifest's config blob (%s)\n", b.Artifact.ConfigMediaType)
 	if b.Artifact.Match == ociattest.MatchModelRoot {
 		fmt.Fprintln(w, "  "+notCoveredModelRoot(b.Artifact.ModelRoot, b.Artifact.Layers))

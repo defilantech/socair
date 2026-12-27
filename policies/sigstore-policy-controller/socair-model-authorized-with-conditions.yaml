@@ -1,0 +1,62 @@
+# Admit a pod's model artifacts when each carries a keyless Sigstore Socair
+# OCI binding (`socair attach --sigstore <public|private>`), signed by a
+# trusted OIDC identity, whose promotion state is "authorized" or
+# "authorized_with_conditions" (with a recorded acceptance expiry).
+#
+# Note on expiry enforcement: Sigstore policy-controller's CUE evaluator does
+# not expose wall-clock time inside CUE expressions, so this policy requires
+# `acceptance_expires` to be present and RFC 3339 formatted whenever the
+# promotion state is `authorized_with_conditions`. If you need real-time
+# wall-clock expiry checks at pod admission, use policies/kyverno/ instead
+# (docs/admission.md) or issue short-lived bindings.
+#
+# Before applying, EDIT the values marked EDIT:
+#   - spec.images[].glob: the registry repositories holding model artifacts.
+#   - spec.authorities[0].keyless.identities: your trusted OIDC issuer and
+#     subject that runs `socair attach --sigstore`.
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: socair-model-authorized-with-conditions
+  annotations:
+    socair.ai/policy-description: >-
+      Refuses a pod whose OCI model artifact lacks a keyless Sigstore Socair
+      binding from a trusted identity for its manifest digest, or whose
+      promotion state is neither authorized nor authorized_with_conditions
+      carrying a recorded acceptance expiry.
+spec:
+  images:
+    - glob: "registry.example/models/**" # EDIT
+  authorities:
+    - name: socair-keyless
+      signatureFormat: bundle
+      keyless:
+        url: https://fulcio.sigstore.dev
+        identities:
+          - issuer: "https://token.actions.githubusercontent.com" # EDIT
+            subject: "https://github.com/acme/models/.github/workflows/intake.yml@refs/heads/main" # EDIT
+      ctlog:
+        url: https://rekor.sigstore.dev
+      attestations:
+        - name: socair-binding-authorized-or-conditional
+          predicateType: https://socair.ai/oci-binding/v1
+          policy:
+            type: cue
+            data: |
+              import "time"
+              predicateType: "https://socair.ai/oci-binding/v1"
+              predicate: {
+                attestation: (
+                  {
+                    promotion_state: "authorized"
+                  } | {
+                    promotion_state: "authorized_with_conditions"
+                    acceptance_expires: time.Format(time.RFC3339) & != ""
+                  }
+                )
+                // Refuse KServe ModelCar images (match: "model-root") unless
+                // explicitly opted in by removing this constraint.
+                artifact: {
+                  match: != "model-root"
+                }
+              }

@@ -1,0 +1,58 @@
+# Admit a pod's model artifacts only when each carries a keyless Sigstore
+# Socair OCI binding (`socair attach --sigstore <public|private>`), signed by
+# a trusted OIDC identity, whose promotion state is "authorized".
+#
+# Sigstore policy-controller ClusterImagePolicy (policy.sigstore.dev/v1beta1),
+# using signatureFormat: bundle (OCI 1.1 referrers). Policy-controller v0.15.1
+# requires keyless authorities for the Sigstore bundle format; for offline
+# Ed25519 key-signed bindings, use policies/kyverno/ instead (docs/admission.md).
+#
+# Before applying, EDIT the values marked EDIT:
+#   - spec.images[].glob: the registry repositories holding model artifacts.
+#   - spec.authorities[0].keyless.identities: your trusted OIDC issuer and
+#     subject (or subjectRegExp) that runs `socair attach --sigstore`.
+#   - Optional (private Sigstore): set spec.authorities[0].keyless.url and
+#     ctlog.url to your internal Fulcio/Rekor endpoints or trustRootRef.
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: socair-model-authorized
+  annotations:
+    socair.ai/policy-description: >-
+      Refuses a pod whose OCI model artifact lacks a keyless Sigstore Socair
+      binding from a trusted identity for its manifest digest, or whose
+      promotion state is not authorized.
+spec:
+  images:
+    - glob: "registry.example/models/**" # EDIT
+  authorities:
+    - name: socair-keyless
+      signatureFormat: bundle
+      keyless:
+        # EDIT: for private Sigstore, point url at your internal Fulcio CA
+        # (or configure trustRootRef on the authority).
+        url: https://fulcio.sigstore.dev
+        identities:
+          - issuer: "https://token.actions.githubusercontent.com" # EDIT
+            subject: "https://github.com/acme/models/.github/workflows/intake.yml@refs/heads/main" # EDIT
+      ctlog:
+        url: https://rekor.sigstore.dev
+      attestations:
+        - name: socair-binding-authorized
+          predicateType: https://socair.ai/oci-binding/v1
+          policy:
+            type: cue
+            data: |
+              predicateType: "https://socair.ai/oci-binding/v1"
+              predicate: {
+                attestation: {
+                  promotion_state: "authorized"
+                }
+                // Refuse KServe ModelCar images (match: "model-root") whose
+                // base layers and image config are not covered by the binding.
+                // EDIT (optional): remove the match constraint below if you
+                // trust the base image builder and run ModelCar containers.
+                artifact: {
+                  match: != "model-root"
+                }
+              }
