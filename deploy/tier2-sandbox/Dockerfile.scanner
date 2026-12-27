@@ -5,19 +5,23 @@
 # with a read-only root filesystem. Build from the repository root:
 #
 #   docker build -f deploy/tier2-sandbox/Dockerfile.scanner \
-#     --build-arg SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0-rc.17 \
-#     -t registry.example.internal/socair-tier2-scanner:0.1.0-rc.17 .
+#     --build-arg SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0 \
+#     -t registry.example.internal/socair-tier2-scanner:0.1.0 .
 #
 # For `garak:quick` / `garak:enterprise` packs, install your pinned offline
 # wheelhouse of `garak` in a derived site image before pushing to your private
 # registry so the sandbox never touches the internet at runtime.
-ARG SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0-rc.17
+ARG SOCAIR_IMAGE=ghcr.io/defilantech/socair:0.1.0-rc.19@sha256:755bd6ca7243dd1acc9628003387c8d241dbe907274e6113b8e4544c5d0bccb6
 FROM ${SOCAIR_IMAGE} AS socair-bin
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+LABEL org.opencontainers.image.title="socair-tier2-scanner" \
+      org.opencontainers.image.description="Air-gapped Socair CLI and Tier 2 probe helper for hostile GPU sandbox evaluation" \
+      org.opencontainers.image.source="https://github.com/defilantech/socair" \
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=socair-bin /usr/local/bin/socair /usr/local/bin/socair
 COPY --chmod=0555 tools/socair-probe/socair-probe /usr/local/bin/socair-probe
-COPY tools/socair-probe/socair_probe /usr/local/bin/socair_probe
+COPY --chmod=0555 tools/socair-probe/socair_probe /usr/local/bin/socair_probe
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     SOCAIR_EGRESS=deny \

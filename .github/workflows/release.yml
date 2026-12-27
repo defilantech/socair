@@ -117,14 +117,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prerelease=()
-          case "${GITHUB_REF_NAME#v}" in *-*) prerelease=(--prerelease) ;; esac
+          prerelease=(--prerelease=false)
+          case "${GITHUB_REF_NAME#v}" in *-*) prerelease=(--prerelease=true) ;; esac
           if draft=$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then
               echo "::error::release ${GITHUB_REF_NAME} is already published, so it cannot take assets"
               exit 1
             fi
-            gh release upload "${GITHUB_REF_NAME}" dist/* meta/*
+            gh release upload "${GITHUB_REF_NAME}" dist/* meta/* --clobber
             gh release edit "${GITHUB_REF_NAME}" "${prerelease[@]}" --title "Socair ${GITHUB_REF_NAME}"
           else
             gh release create "${GITHUB_REF_NAME}" dist/* meta/* --draft --verify-tag \
@@ -237,9 +237,11 @@ jobs:
           CHART_BUNDLE: ${{ steps.chart-provenance.outputs.bundle-path }}
         run: |
           v="${GITHUB_REF_NAME#v}"
-          gh release upload "${GITHUB_REF_NAME}" "chart-dist/socair-$v.tgz"
-          gh release download "${GITHUB_REF_NAME}" -p "socair_${v}.intoto.jsonl" -D meta
+          gh release upload "${GITHUB_REF_NAME}" "chart-dist/socair-$v.tgz" --clobber
+          gh release download "${GITHUB_REF_NAME}" -p "socair_${v}.intoto.jsonl" -D meta --clobber
           jq -c . "$CHART_BUNDLE" >> "meta/socair_${v}.intoto.jsonl"
+          awk '!seen[$0]++' "meta/socair_${v}.intoto.jsonl" > "meta/socair_${v}.intoto.jsonl.dedup"
+          mv "meta/socair_${v}.intoto.jsonl.dedup" "meta/socair_${v}.intoto.jsonl"
           gh release upload "${GITHUB_REF_NAME}" "meta/socair_${v}.intoto.jsonl" --clobber
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
