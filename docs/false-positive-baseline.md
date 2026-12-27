@@ -2206,6 +2206,15 @@ Direct inspection of all 5 triggering offsets confirmed they all landed inside `
 
 `tier1/0.25` (#387) tightens rule 3 of `matchesPayloadAlphabet` in `internal/checks/inventory/weights.go` to reject windows with > 10% ASCII-bridge noise (`\`, `^`, `` ` ``, `~`), require real letter density alongside whitespace (`>= 20%` lowercase, or `>= 50%` uppercase with `>= 4%` whitespace), and require low-ASCII code/data delimiters (`0x22..0x3e`) for zero-space minified payloads rather than `[` `]` `{` `}` alone. Re-measured on 2 MiB real slices centered on all 5 triggering offsets from `model-00001` through `model-00005` (10 MiB total real `F8_E4M3` scale data): **20 LEADs -> 0 payload indicators**. Cleartext scripts embedded inside `F8_E4M3` scale runs, minified scripts, hex, Base64, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
 
+## Full-shard `F8_E4M3` Base64 and delimiter calibration (2026-12-26, check set tier1/0.26)
+
+Full-shard scanning of all 4.45 GB of `model-00001-of-00005.safetensors` from `satellitedown/Muse-Glimmer-1.5-30B-NVFP4-Abliterated` under `tier1/0.25` surfaced two additional `F8_E4M3` `weight_scale` distributions outside the initial 10 MiB slices:
+
+1. `model.language_model.layers.20.self_attn.k_proj.weight_scale` (`F8_E4M3`, `data+289034000`, `raw`): bimodal scale channels landing in `0x47..0x73` (`'G'..'Z'`, `'_'`, `'a'..'s'`, 155 upper, 356 lower, **0 digits**, entropy 4.463), which tripped rule 2 (Base64) because rule 2 required only 2 of 3 alphanumeric classes.
+2. `model.language_model.layers.29.self_attn.gate_proj.weight_scale` (`F8_E4M3`, `data+336913424..336913936`, `u16-low-byte`/`u32-low-byte`/`u32-low-2bytes`): scales in `0x35..0x6f` hitting lowercase plus `0x3a..0x3e` (`:;<=>`) with **0** punctuation characters in `0x22..0x2f` (`().,'"/`), which tripped rule 3 (zero-space minified code).
+
+`tier1/0.26` tightens `matchesPayloadAlphabet` in `internal/checks/inventory/weights.go` to require all three alphanumeric classes (`upper > 0`, `lower > 0`, and `>= 2%` digits) for Base64/Base64url and `>= 2%` core code punctuation (`0x22..0x2f`: `().,'"/`) for zero-space minified payloads. Re-measured across **every byte of all 5 full shards** of `satellitedown/Muse-Glimmer-1.5-30B-NVFP4-Abliterated` via `TestRealWeightCorpus`: **5/5 shards PASS, 0 payload indicators**. Real Base64 (binary, compressed, text, JSON), hex, spaced prose/scripts, minified code/JSON/URLs, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

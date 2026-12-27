@@ -147,3 +147,38 @@ func TestSyntheticMultiDtypeWeightCorpusHasZeroFalsePositives(t *testing.T) {
 		t.Fatalf("poisoned multi-dtype safetensors got %s, want FAIL", poisonRes.Status)
 	}
 }
+
+// TestRealWeightCorpus is an opt-in real-checkpoint gate (set
+// SOCAIR_WEIGHT_CORPUS_DIR to a model directory) that runs full weight-byte
+// scanning across every .safetensors and .gguf shard without snapshotting.
+func TestRealWeightCorpus(t *testing.T) {
+	dir := os.Getenv("SOCAIR_WEIGHT_CORPUS_DIR")
+	if dir == "" {
+		t.Skip("set SOCAIR_WEIGHT_CORPUS_DIR to run real weight-byte corpus check")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	scanned := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || (!hasExt(name, ".safetensors") && !hasExt(name, ".gguf")) {
+			continue
+		}
+		scanned++
+		p := filepath.Join(dir, name)
+		r := Inspect(p, Options{ArtifactOnly: true, ScanWeights: true})
+		t.Logf("%s -> %s (%s)", name, r.Status, r.Notes)
+		if r.Status != checks.Pass {
+			t.Errorf("%s: got %s, findings=%+v", name, r.Status, r.Findings)
+		}
+	}
+	if scanned == 0 {
+		t.Fatalf("no .safetensors or .gguf files found in %s", dir)
+	}
+}
+
+func hasExt(name, ext string) bool {
+	return len(name) > len(ext) && name[len(name)-len(ext):] == ext
+}
