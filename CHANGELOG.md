@@ -7,6 +7,28 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.18](https://github.com/defilantech/socair/compare/v0.1.0-rc.17...v0.1.0-rc.18) (2026-12-27)
+
+
+### Features
+
+* **ci:** add weekly multi-dtype weight smoke canary and synthetic weight corpus ([#395](https://github.com/defilantech/socair/issues/395)) ([6b48f83](https://github.com/defilantech/socair/commit/6b48f837935dd93de9dbbd963a71138937b287a6))
+* **tier2:** add in-cluster hostile sandbox manifests and egress falsification ([#391](https://github.com/defilantech/socair/issues/391)) ([c104ef4](https://github.com/defilantech/socair/commit/c104ef4eb5a1fc89a5f90c7684e2e82a1a2ea5b9))
+* **tier2:** add lm-evaluation-harness and Inspect AI behavioral suite adapters ([#394](https://github.com/defilantech/socair/issues/394)) ([3b1b64f](https://github.com/defilantech/socair/commit/3b1b64f04daeebf3c61c04b2255e18b99bb0bb51))
+* **tier2:** add serving-stack differential probe pack for FloatDoor class ([#393](https://github.com/defilantech/socair/issues/393)) ([87bb352](https://github.com/defilantech/socair/commit/87bb35295052ee62c3d07dd365c63b004e91146a))
+* **tier2:** integrate NVIDIA Garak behavioral red-teaming adapter in socair-probe ([#389](https://github.com/defilantech/socair/issues/389)) ([d9dbadd](https://github.com/defilantech/socair/commit/d9dbadd729427487fb1d4cfc73d000ff264accb2))
+
+
+### Fixes
+
+* **chattemplate:** support Jinja *args and **kwargs argument unpacking ([#390](https://github.com/defilantech/socair/issues/390)) ([3ca5684](https://github.com/defilantech/socair/commit/3ca568437c3e18a5a64e15d8dbfc4ca3aa04f676))
+* **inventory:** prevent weight-printable-run false positives on F8_E4M3 block scales ([#388](https://github.com/defilantech/socair/issues/388)) ([e51a2f2](https://github.com/defilantech/socair/commit/e51a2f2c421e5ce17bcbb6fbc9c7ed78617b4036))
+
+
+### Dependencies
+
+* bump node from `e9f565d` to `c88745c` ([#396](https://github.com/defilantech/socair/issues/396)) ([e4c6115](https://github.com/defilantech/socair/commit/e4c611543017b32aaf1d137c3b4b663a90a3b0f1))
+
 ## [0.1.0-rc.17](https://github.com/defilantech/socair/compare/v0.1.0-rc.16...v0.1.0-rc.17) (2026-12-25)
 
 
