@@ -7,6 +7,13 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.0-rc.19](https://github.com/defilantech/socair/compare/v0.1.0-rc.18...v0.1.0-rc.19) (2026-12-27)
+
+
+### Fixes
+
+* **inventory:** tighten Base64 and minified-delimiter rules for full-shard F8_E4M3 scales ([#404](https://github.com/defilantech/socair/issues/404)) ([9c90404](https://github.com/defilantech/socair/commit/9c904040da32dc0f6128092038508efb95fcd6d1))
+
 ## [0.1.0-rc.18](https://github.com/defilantech/socair/compare/v0.1.0-rc.17...v0.1.0-rc.18) (2026-12-27)
 
 
