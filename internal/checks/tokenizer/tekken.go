@@ -410,21 +410,27 @@ func isJSONNull(raw json.RawMessage) bool {
 	return len(t) == 0 || string(t) == "null"
 }
 
-// tekkenPatternValid reports whether a tekken config.pattern compiles as a
-// regex after mapping fancy-regex lookaround groups to non-capturing groups for
-// Go's RE2 parser, rejecting a quantifier applied directly to a lookaround
-// group because fancy-regex marks lookaround non-repeatable.
+// tekkenPatternValid reports whether a tekken config.pattern is accepted by
+// the fancy-regex dialect tiktoken compiles: Go's RE2 parser checks the
+// syntax after lookaround groups become non-capturing groups, non-repeatable
+// lookaround and inline flag directives reject a following quantifier, valid
+// repeat braces after a lookaround reject, and numeric escapes are rejected
+// conservatively because Go reads octal where fancy-regex reads
+// backreferences.
 func tekkenPatternValid(pattern string) bool {
 	var b strings.Builder
-	var groups []bool // whether each open group is a lookaround
-	justLookaround := false
+	var groups []bool // whether each open group is non-repeatable
+	nonRepeatable := false
 	for i := 0; i < len(pattern); {
 		c := pattern[i]
 		if c == '\\' && i+1 < len(pattern) {
+			if pattern[i+1] >= '0' && pattern[i+1] <= '9' {
+				return false
+			}
 			b.WriteByte(c)
 			b.WriteByte(pattern[i+1])
 			i += 2
-			justLookaround = false
+			nonRepeatable = false
 			continue
 		}
 		if c == '[' {
@@ -452,52 +458,118 @@ func tekkenPatternValid(pattern string) bool {
 				}
 				i++
 			}
-			justLookaround = false
+			nonRepeatable = false
 			continue
 		}
 		if c == '(' {
-			lookaround := false
+			if n := tekkenFlagDirectiveLen(pattern[i:]); n > 0 {
+				b.WriteString(pattern[i : i+n])
+				i += n
+				nonRepeatable = true
+				continue
+			}
+			groupNonRepeatable := false
 			if i+2 < len(pattern) && pattern[i+1] == '?' {
 				if i+3 < len(pattern) && pattern[i+2] == '<' && (pattern[i+3] == '=' || pattern[i+3] == '!') {
-					lookaround = true
+					groupNonRepeatable = true
 					b.WriteString("(?:")
 					i += 4
 				} else if pattern[i+2] == '=' || pattern[i+2] == '!' {
-					lookaround = true
+					groupNonRepeatable = true
 					b.WriteString("(?:")
 					i += 3
 				}
 			}
-			if !lookaround {
+			if !groupNonRepeatable {
 				b.WriteByte(c)
 				i++
 			}
-			groups = append(groups, lookaround)
-			justLookaround = false
+			groups = append(groups, groupNonRepeatable)
+			nonRepeatable = false
 			continue
 		}
 		if c == ')' {
 			b.WriteByte(c)
 			i++
 			if n := len(groups); n > 0 {
-				justLookaround = groups[n-1]
+				nonRepeatable = groups[n-1]
 				groups = groups[:n-1]
 			}
 			continue
 		}
-		if c == '*' || c == '+' || c == '?' || (c == '{' && i+1 < len(pattern)) {
-			if justLookaround {
+		if c == '{' {
+			if n := tekkenRepeatLen(pattern, i); n > 0 {
+				if nonRepeatable {
+					return false
+				}
+				b.WriteByte(c)
+				i++
+				nonRepeatable = false
+				continue
+			}
+			b.WriteByte(c)
+			i++
+			nonRepeatable = false
+			continue
+		}
+		if c == '*' || c == '+' || c == '?' {
+			if nonRepeatable {
 				return false
 			}
 			b.WriteByte(c)
 			i++
-			justLookaround = false
+			nonRepeatable = false
 			continue
 		}
 		b.WriteByte(c)
 		i++
-		justLookaround = false
+		nonRepeatable = false
 	}
 	_, err := regexp.Compile(b.String())
 	return err == nil
+}
+
+// tekkenFlagDirectiveLen returns the length of an inline flag directive
+// such as (?i) at the start of s, or 0.
+func tekkenFlagDirectiveLen(s string) int {
+	if len(s) < 4 || s[0] != '(' || s[1] != '?' {
+		return 0
+	}
+	j := 2
+	for j < len(s) && strings.ContainsRune("imsxUu-", rune(s[j])) {
+		j++
+	}
+	if j > 2 && j < len(s) && s[j] == ')' {
+		return j + 1
+	}
+	return 0
+}
+
+// tekkenRepeatLen returns the length of a valid counted repetition such as
+// {3}, {3,}, or {3,5} at s[i], or 0.
+func tekkenRepeatLen(s string, i int) int {
+	if i >= len(s) || s[i] != '{' {
+		return 0
+	}
+	j := i + 1
+	start := j
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	if j == start {
+		return 0
+	}
+	if j < len(s) && s[j] == '}' {
+		return j - i + 1
+	}
+	if j < len(s) && s[j] == ',' {
+		j++
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		if j < len(s) && s[j] == '}' {
+			return j - i + 1
+		}
+	}
+	return 0
 }
