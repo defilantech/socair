@@ -123,9 +123,21 @@ func isNPZ(p string) bool {
 // or not its bytes are identified. Config, tokenizer, and other files whose
 // bytes are none of the formats are not model files and are left out.
 func DirFiles(root string, files []modeldir.File) []File {
+	id := make(map[string]File, len(files))
+	for _, f := range files {
+		id[f.Path] = Identify(filepath.Join(root, filepath.FromSlash(f.Path)))
+	}
+	return DirFilesFrom(files, id)
+}
+
+// DirFilesFrom is DirFiles with each file's identification already read
+// (keyed by its path): a disk-bounded directory scan identifies a weight file
+// while its private copy is at hand and passes the results here. It applies
+// the same detected-format and weight-role filter as DirFiles.
+func DirFilesFrom(files []modeldir.File, idByPath map[string]File) []File {
 	var out []File
 	for _, f := range files {
-		id := Identify(filepath.Join(root, filepath.FromSlash(f.Path)))
+		id := idByPath[f.Path]
 		id.Path = f.Path
 		weights := f.Role == modeldir.RoleWeights || f.Role == modeldir.RoleAdapter && modeldir.HasWeightExt(f.Path)
 		switch {

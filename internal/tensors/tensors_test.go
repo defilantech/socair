@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -317,5 +318,38 @@ func TestInvalidLayoutIsNotRead(t *testing.T) {
 	}
 	if _, err := File(p, ""); err == nil {
 		t.Fatal("a safetensors file with overlapping tensors was fingerprinted")
+	}
+}
+
+func TestDirBuilderMatchesDir(t *testing.T) {
+	dir := t.TempDir()
+	writeST(t, filepath.Join(dir, "a.safetensors"), []tensor{{name: "w", dtype: "F32", shape: []int64{2}, data: f32s(1, 2)}})
+	if err := os.WriteFile(filepath.Join(dir, "broken.safetensors"), []byte("not safetensors"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not tensors"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"a.safetensors", "broken.safetensors", "notes.txt"}
+	oracle, err := Dir(dir, paths, "digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := NewDirBuilder(filepath.Base(dir), "digest")
+	for _, rel := range paths {
+		fp := FingerprintDirFile(filepath.Join(dir, filepath.FromSlash(rel)), rel)
+		if err := b.Add(rel, fp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := b.Manifest()
+	if got.Artifact != oracle.Artifact || len(got.Tensors) != len(oracle.Tensors) || len(got.Unread) != len(oracle.Unread) {
+		t.Fatalf("builder manifest differs\n got: %+v\nwant: %+v", got, oracle)
+	}
+	if !reflect.DeepEqual(got.Tensors, oracle.Tensors) {
+		t.Fatalf("tensors differ\n got: %+v\nwant: %+v", got.Tensors, oracle.Tensors)
+	}
+	if !reflect.DeepEqual(got.Unread, oracle.Unread) {
+		t.Fatalf("unread differs\n got: %v\nwant: %v", got.Unread, oracle.Unread)
 	}
 }

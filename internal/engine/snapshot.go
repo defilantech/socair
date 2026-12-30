@@ -17,9 +17,25 @@ import (
 // scan to one read.
 var snapshots atomic.Int64
 
-// afterSnapshot is a test hook, called with the original path once its
-// snapshot is taken and before any check runs.
+// afterSnapshot is a test hook, called with the original path after every
+// file's private copy has been taken and hashed, and before any cross-file
+// check reads the retained root. A streamed copy may already have been
+// released by then.
 var afterSnapshot func(original string)
+
+// afterShardCopy is a test hook, called with the relative path of a
+// directory scan's streamed file just after its private copy exists and
+// before any check reads it; the original path is no longer authoritative.
+var afterShardCopy func(rel string)
+
+// beforeFileCopy is a test hook, called with the relative path just before a
+// directory scan copies that file into its private root, after the scan's
+// planning and preflight checks.
+var beforeFileCopy func(rel string)
+
+// beforeSignaturePreflight is a test hook, called with the directory before
+// a short-volume scan reads a directory signature to choose its refusal.
+var beforeSignaturePreflight func(dir string)
 
 // snapshot copies the artifact into a private, read-only file, hashing the
 // bytes as it copies them, and returns the copy's path, the digest, and a

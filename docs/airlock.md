@@ -305,8 +305,12 @@ Environment:
   value that is not a positive integer falls back to 4.
 - `HF_TOKEN`: a Hugging Face access token, for gated and private repos.
 - `SOCAIR_ROOM_CHECK`: `off` skips the free-space check before large copies.
-- `SOCAIR_SCAN_TMP`: where a scan writes its snapshot, a full copy of the
-  model; put it on a volume with room (the default is the system temp dir).
+- `SOCAIR_SCAN_TMP`: where a scan writes its private snapshot; a single file
+  is copied whole, while a model directory's streamed weight files are copied
+  one at a time and non-weight, top-level license, and signature files stay.
+  Size it for those retained files plus the largest streamed weight file (or
+  the whole directory for the fallback classes in `docs/dev.md`). Put it on a
+  volume with room (the default is the system temp dir).
 - `SOCAIR_HF_CACHE` or `HF_HOME`: the offline cache root for `ingest --cache`.
 
 ## Staging evidence and stages

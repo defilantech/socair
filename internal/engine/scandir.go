@@ -48,17 +48,50 @@ var pickleExt = map[string]bool{".bin": true, ".pt": true, ".pth": true, ".ckpt"
 // every scan passes nil. The files are read in place, as far as each check
 // reads them, and never hashed, and a check that would read a whole file
 // (the pickle scan, ONNX and Keras) is NOT_TESTED, named as the preview's.
+//
+// A full scan streams weight files through the private root one at a time
+// (scanDirStreaming); classes that read the whole directory themselves keep
+// the full copy path (scanDirFull).
 func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, stated map[string]string) (*report.Document, error) {
-	preview := stated != nil
-	root, files, excluded, cleanup, err := snapshotOrList(dir, stated)
-	var short *diskfree.ShortError
-	if errors.As(err, &short) {
-		return nil, fmt.Errorf("%w (set SOCAIR_SCAN_TMP to a volume with room)", err)
+	if stated != nil {
+		return scanDirFull(dir, start, refs, in, t2, stated)
 	}
+	plan, err := modeldir.PlanDir(dir)
 	if err != nil {
 		return nil, err
 	}
+	if dirNeedsFullSnapshot(plan, refs, t2) != "" {
+		return scanDirFull(dir, start, refs, in, t2, stated)
+	}
+	d, err := scanDirStreaming(dir, start, refs, in, t2, plan)
+	return d, shortErr(err)
+}
+
+// scanDirFull is the full-snapshot directory scan path, also the oracle the
+// streaming path is held to. It copies every file into its private root.
+func scanDirFull(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, stated map[string]string) (*report.Document, error) {
+	preview := stated != nil
+	root, files, excluded, cleanup, err := snapshotOrList(dir, stated)
+	if err != nil {
+		return nil, shortErr(err)
+	}
 	defer cleanup()
+	return scanDirSnapshot(dir, start, refs, in, t2, root, files, excluded, preview, nil)
+}
+
+// shortErr adds the SOCAIR_SCAN_TMP hint to a disk-space refusal.
+func shortErr(err error) error {
+	var short *diskfree.ShortError
+	if errors.As(err, &short) {
+		return fmt.Errorf("%w (set SOCAIR_SCAN_TMP to a volume with room)", err)
+	}
+	return err
+}
+
+// scanDirSnapshot runs the directory checks on a private root that holds the
+// files' immutable copies. sigDec carries a signature decision already made
+// from a streaming attempt that fell back to the full copy.
+func scanDirSnapshot(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, root string, files []modeldir.File, excluded []modeldir.Excluded, preview bool, sigDec *dirSignatureDecision) (*report.Document, error) {
 	if afterSnapshot != nil && !preview {
 		afterSnapshot(dir)
 	}
@@ -93,9 +126,18 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	tok := tokenizer.InspectHF(root, files)
 	id.TokenizerSHA256 = tok.Hash
 
-	sig, err := dirSignature(dir, root, files, start)
-	if err != nil {
-		return nil, err
+	var sig *provenance.Signature
+	if sigDec != nil {
+		if sigDec.sig != nil {
+			sig = sigDec.sig
+		} else {
+			sig = sigDec.finish(root, files)
+		}
+	} else {
+		var serr error
+		if sig, serr = dirSignature(dir, root, files, start); serr != nil {
+			return nil, serr
+		}
 	}
 	d, provOpts, expires, err := begin(start, id, dir, sig, in)
 	if err != nil {
@@ -105,7 +147,7 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	// row reads them, and the files they list, from the snapshot.
 	provOpts.Root, provOpts.Files = root, files
 	d.Scope.ReferenceData = refs.scope()
-	ident := dirLicense(root, files)
+	ident := dirLicense(root, files, func(f modeldir.File) (*gguf.Manifest, error) { return gguf.ReadHeader(at(f)) })
 	d.Artifact.License, d.Artifact.BaseModels = licenseIdentity(ident)
 	tokRow := tok.Result
 	tokRow.Notes += refs.tokenizerNote(tok.Hash)

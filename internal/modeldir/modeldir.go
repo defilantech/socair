@@ -289,6 +289,19 @@ func hfBlobsDir(realDir string) string {
 // walk visits every file under dir in the scan's rules, calling read for
 // each to get its digest and size, and returns the files sorted by path.
 func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File, []Excluded, error) {
+	order, excluded, err := walkOrder(dir, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	files := append([]File(nil), order...)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, excluded, nil
+}
+
+// walkOrder is walk before sorting: files are in the order filepath.WalkDir
+// visits them, which is the order Snapshot copies them and the order copy
+// errors surface.
+func walkOrder(dir string, read func(src, rel string) (string, int64, error)) ([]File, []Excluded, error) {
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, nil, err
@@ -384,7 +397,6 @@ func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File
 	if len(files) == 0 {
 		return nil, nil, errors.New("the directory holds no files")
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, excluded, nil
 }
 
@@ -425,6 +437,24 @@ func copyHashed(src, dst string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer in.Close()
+	return copyOpenHashed(in, dst)
+}
+
+func copyOpenHashed(in *os.File, dst string) (string, int64, error) {
+	return copyOpenHashedLimit(in, dst, -1)
+}
+
+// copyOpenHashedLimit copies in into dst, hashing while copying. A limit
+// below zero copies the whole file. For a planned limit it reads at most one
+// byte beyond it and refuses a file that was resized during the copy.
+func copyOpenHashedLimit(in *os.File, dst string, limit int64) (string, int64, error) {
+	fi, err := in.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", 0, errors.New("not a regular file")
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return "", 0, err
 	}
@@ -432,16 +462,33 @@ func copyHashed(src, dst string) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	fail := func(err error) (string, int64, error) {
+		return "", 0, removeCopy(dst, err)
+	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, h), in)
+	var r io.Reader = in
+	if limit >= 0 {
+		r = io.LimitReader(in, limit+1)
+	}
+	n, err := io.Copy(io.MultiWriter(out, h), r)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", 0, err
+		return fail(err)
+	}
+	if limit >= 0 {
+		if n != limit {
+			return fail(fmt.Errorf("file changed since planning: copied %d bytes, want %d", n, limit))
+		}
+		if fi2, err := in.Stat(); err != nil {
+			return fail(err)
+		} else if fi2.Size() != limit {
+			return fail(fmt.Errorf("file changed since planning: size %d to %d", limit, fi2.Size()))
+		}
 	}
 	if err := os.Chmod(dst, 0o400); err != nil {
-		return "", 0, err
+		return fail(err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }

@@ -56,11 +56,15 @@ before you run it; see [verify-release.md](verify-release.md). Releases are
 reproducible, so you can also rebuild one from source and compare checksums.
 
 **2. Create the store, on a volume with room.** A model is written twice at
-its peak: a scan copies the staged copy into a private snapshot, and a
-promotion copies it into `clean/`. `promote` does not delete the staged copy,
-so a promoted model also stays in `incoming/<id>/` until you remove it by
-hand. Put the scan snapshot on the store's volume too; its default is the
-system temp directory, which is usually too small:
+its peak: a scan snapshots the staged copy privately, and a promotion copies it
+into `clean/`. A directory scan retains its non-weight files, top-level license
+files, and signature files and streams its other weight files one at a time, so
+its scratch peak is the retained files plus the largest streamed weight file
+rather than the whole model (see `docs/dev.md` for the classes that keep a
+full copy). `promote` does not delete the staged copy, so a promoted model
+also stays in `incoming/<id>/` until you remove it by hand. Put the scan
+snapshot on the store's volume too; its default is the system temp directory,
+which is usually too small:
 
 ```
 export SOCAIR_STORE=/srv/socair/store

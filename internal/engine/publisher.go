@@ -3,7 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -309,6 +311,231 @@ var dirSignatureNames = []string{"model.sig", "result.sigstore"}
 // signature is named, not judged. A root signature file that is not the one
 // verified is never compared as a model file, and is named as not covered.
 func dirSignature(dir, root string, files []modeldir.File, now time.Time) (*provenance.Signature, error) {
+	dec, err := dirSignatureDecisionAt(dir, root, files, now)
+	if err != nil || dec == nil {
+		return nil, err
+	}
+	return dec.finish(root, files), nil
+}
+
+// dirSignatureDecision is a directory signature decision that has not yet
+// compared the signed manifest with the files: verification runs once, so a
+// keyless or certificate answer cannot differ between the decision (which
+// streaming uses to choose whether it needs the files' bytes) and the
+// comparison.
+type dirSignatureDecision struct {
+	sig         *provenance.Signature // set when no file comparison runs
+	o           oms.Outcome
+	sigRel      string
+	atRoot      []string
+	manifest    *oms.Manifest
+	notCompared []string
+}
+
+// decisionForRaw turns signed bundle bytes into the directory signature
+// decision, without reading any model file. It looks up publisher trust and
+// runs oms.Verify exactly once.
+func decisionForRaw(sigRel string, atRoot []string, raw []byte, now time.Time) (*dirSignatureDecision, error) {
+	trust, err := publisherTrust(now)
+	if err != nil {
+		return nil, err
+	}
+	o := oms.Verify(raw, trust)
+	if !o.Recognized {
+		return nil, nil
+	}
+	if o.State != oms.Verified {
+		return &dirSignatureDecision{sig: signatureOf(o, nil, nil, nil)}, nil
+	}
+	dec := &dirSignatureDecision{o: o, sigRel: sigRel, atRoot: atRoot}
+	dec.manifest, dec.notCompared = o.Manifest.Without(func(p string) bool {
+		_, _, ok := modeldir.DownloadMetadata(p)
+		return ok
+	})
+	return dec, nil
+}
+
+func rawHash(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func lexicalRelInside(dir, p string) (string, bool) {
+	ad, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
+	ap, err := filepath.Abs(p)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(ad, ap)
+	if err != nil {
+		return "", false
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return rel, true
+}
+
+func revalidateExternalFile(path, want string) (bool, error) {
+	raw, err := readBundle(path)
+	if err != nil {
+		return false, err
+	}
+	return rawHash(raw) != want, nil
+}
+
+func revalidatePlannedFiles(copier *modeldir.Copier, files []modeldir.File, hashes map[string]string) (bool, error) {
+	rels := make([]string, 0, len(hashes))
+	for rel := range hashes {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	changed := false
+	var firstErr error
+	for _, rel := range rels {
+		want := hashes[rel]
+		f, ok := find(files, rel)
+		if !ok || copier == nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("signature %s is not a planned file", rel)
+			}
+			continue
+		}
+		raw, err := copier.Read(f, oms.MaxBundle)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if rawHash(raw) != want {
+			changed = true
+		}
+	}
+	if firstErr != nil {
+		return false, firstErr
+	}
+	return changed, nil
+}
+
+// signaturePreflight is the signature decision read before scratch exists,
+// together with the bytes it depends on so later reuse requires the same
+// signature content.
+type signaturePreflight struct {
+	dec          *dirSignatureDecision
+	planHashes   map[string]string
+	externalPath string
+	externalSHA  string
+	noCandidate  bool
+	changed      bool
+	decisionErr  error
+	revalErr     error
+}
+
+// preflightSignature reads the directory signature through the planned
+// copier, refuses an unplanned path inside the directory, and verifies the
+// signature bytes before returning. It does not read any model file.
+func preflightSignature(dir string, files []modeldir.File, copier *modeldir.Copier, now time.Time) (*signaturePreflight, error) {
+	pf := &signaturePreflight{}
+	var atRoot []string
+	for _, n := range dirSignatureNames {
+		if _, ok := find(files, n); ok {
+			atRoot = append(atRoot, n)
+		}
+	}
+	p := strings.TrimSpace(os.Getenv("SOCAIR_OMS_SIGNATURE"))
+	if p != "" {
+		if lexRel, inside := lexicalRelInside(dir, p); inside {
+			f, ok := find(files, lexRel)
+			if !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s is inside the directory but not a planned file", lexRel)
+			}
+			raw, err := copier.Read(f, oms.MaxBundle)
+			if err != nil {
+				return nil, err
+			}
+			sigRel := relInside(dir, p)
+			if sigRel == "" {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s does not resolve inside the directory", lexRel)
+			}
+			if _, ok := find(files, sigRel); !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE target %s is inside the directory but not a planned file", sigRel)
+			}
+			dec, derr := decisionForRaw(sigRel, atRoot, raw, now)
+			pf.dec, pf.decisionErr = dec, derr
+			pf.planHashes = map[string]string{lexRel: rawHash(raw)}
+			if sigRel != lexRel {
+				f2, _ := find(files, sigRel)
+				raw2, err := copier.Read(f2, oms.MaxBundle)
+				if err != nil {
+					return nil, err
+				}
+				pf.planHashes[sigRel] = rawHash(raw2)
+			}
+			changed, rerr := revalidatePlannedFiles(copier, files, pf.planHashes)
+			pf.changed = changed
+			pf.revalErr = rerr
+			return pf, nil
+		}
+		raw, err := readBundle(p)
+		if err != nil {
+			return nil, err
+		}
+		sigRel := relInside(dir, p)
+		dec, derr := decisionForRaw(sigRel, atRoot, raw, now)
+		pf.dec, pf.decisionErr = dec, derr
+		pf.externalPath, pf.externalSHA = p, rawHash(raw)
+		changed, rerr := revalidateExternalFile(p, pf.externalSHA)
+		pf.changed, pf.revalErr = changed, rerr
+		return pf, nil
+	}
+	if len(atRoot) == 0 {
+		pf.noCandidate = true
+		return pf, nil
+	}
+	hashes := map[string]string{}
+	var raw []byte
+	var foundNames []string
+	foundRel := ""
+	for _, n := range atRoot {
+		f, ok := find(files, n)
+		if !ok || copier == nil {
+			return nil, fmt.Errorf("signature %s is not a planned file", n)
+		}
+		b, err := copier.Read(f, oms.MaxBundle)
+		if err != nil {
+			return nil, err
+		}
+		hashes[n] = rawHash(b)
+		if oms.Recognize(b) {
+			foundNames = append(foundNames, n)
+			raw = b
+			foundRel = n
+		}
+	}
+	pf.planHashes = hashes
+	switch len(foundNames) {
+	case 0:
+		return pf, nil
+	case 1:
+		dec, derr := decisionForRaw(foundRel, atRoot, raw, now)
+		pf.dec, pf.decisionErr = dec, derr
+		changed, rerr := revalidatePlannedFiles(copier, files, hashes)
+		pf.changed, pf.revalErr = changed, rerr
+		return pf, nil
+	default:
+		pf.dec = &dirSignatureDecision{sig: &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
+			Detail: "two OMS signatures at the directory's root, " + strings.Join(foundNames, " and ") +
+				", and Socair does not choose between them; name the one to verify with SOCAIR_OMS_SIGNATURE"}}
+		return pf, nil
+	}
+}
+
+func dirSignatureDecisionAt(dir, root string, files []modeldir.File, now time.Time) (*dirSignatureDecision, error) {
 	var atRoot []string
 	for _, n := range dirSignatureNames {
 		if _, ok := find(files, n); ok {
@@ -317,12 +544,23 @@ func dirSignature(dir, root string, files []modeldir.File, now time.Time) (*prov
 	}
 	p, sigRel := strings.TrimSpace(os.Getenv("SOCAIR_OMS_SIGNATURE")), ""
 	if p != "" {
-		// A named signature inside the directory is read from the snapshot,
-		// so the bytes verified are the bytes the scan holds.
-		if sigRel = relInside(dir, p); sigRel != "" {
-			if _, ok := find(files, sigRel); ok {
-				p = filepath.Join(root, filepath.FromSlash(sigRel))
+		// A named signature inside the directory must be a planned file that
+		// resolves to a planned file, read from the snapshot so the bytes
+		// verified are the bytes the scan holds.
+		if lexRel, inside := lexicalRelInside(dir, p); inside {
+			if _, ok := find(files, lexRel); !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s is inside the directory but not a planned file", lexRel)
 			}
+			sigRel = relInside(dir, p)
+			if sigRel == "" {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s does not resolve inside the directory", lexRel)
+			}
+			if _, ok := find(files, sigRel); !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE target %s is inside the directory but not a planned file", sigRel)
+			}
+			p = filepath.Join(root, filepath.FromSlash(sigRel))
+		} else {
+			sigRel = relInside(dir, p)
 		}
 	} else {
 		var found []string
@@ -341,48 +579,34 @@ func dirSignature(dir, root string, files []modeldir.File, now time.Time) (*prov
 		case 1:
 			p, sigRel = filepath.Join(root, found[0]), found[0]
 		default:
-			return &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
+			return &dirSignatureDecision{sig: &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
 				Detail: "two OMS signatures at the directory's root, " + strings.Join(found, " and ") +
-					", and Socair does not choose between them; name the one to verify with SOCAIR_OMS_SIGNATURE"}, nil
+					", and Socair does not choose between them; name the one to verify with SOCAIR_OMS_SIGNATURE"}}, nil
 		}
 	}
 	raw, err := readBundle(p)
 	if err != nil {
 		return nil, err
 	}
-	trust, err := publisherTrust(now)
-	if err != nil {
-		return nil, err
+	return decisionForRaw(sigRel, atRoot, raw, now)
+}
+
+func (d *dirSignatureDecision) finish(root string, files []modeldir.File) *provenance.Signature {
+	if d.sig != nil {
+		return d.sig
 	}
-	o := oms.Verify(raw, trust)
-	if !o.Recognized {
-		return nil, nil
-	}
-	if o.State != oms.Verified {
-		return signatureOf(o, nil, nil, nil), nil
-	}
-	cmp := oms.Compare{Signature: sigRel}
-	for _, n := range atRoot {
-		if n != sigRel {
+	cmp := oms.Compare{Signature: d.sigRel}
+	for _, n := range d.atRoot {
+		if n != d.sigRel {
 			cmp.Exclude = append(cmp.Exclude, oms.Exclusion{Path: n, Why: "a signature file, not the one verified"})
 		}
 	}
-	// The walk does not read download-tool metadata, such as the
-	// .cache/huggingface/ that `hf download --local-dir` writes into the
-	// directory, so the snapshot holds no bytes for a signed file there: it
-	// is left out of the comparison and named, not reported missing. It is
-	// not among the attested files whether it is on disk or not. Every other
-	// signed file is compared.
-	m, unread := o.Manifest.Without(func(p string) bool {
-		_, _, ok := modeldir.DownloadMetadata(p)
-		return ok
-	})
-	diffs, ignored, cerr := oms.CheckFiles(m, root, files, cmp)
-	s := signatureOf(o, diffs, ignored, cerr)
+	diffs, ignored, cerr := oms.CheckFiles(d.manifest, root, files, cmp)
+	s := signatureOf(d.o, diffs, ignored, cerr)
 	if s.State == provenance.SignatureVerified {
-		s.NotCompared = notCompared(unread)
+		s.NotCompared = notCompared(d.notCompared)
 	}
-	return s, nil
+	return s
 }
 
 // notCompared groups signed paths the scan does not read by the directory it
