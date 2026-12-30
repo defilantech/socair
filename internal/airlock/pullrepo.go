@@ -568,6 +568,56 @@ func fetchError(shared context.Context, stalled, stalledFirst bool, budget time.
 	return err
 }
 
+// stallDecisionHookKey carries a test hook that runs after the stall timer
+// has snapshotted shared liveness and before it publishes the stall state.
+type stallDecisionHookKey struct{}
+
+// pullStallReader cancels the request when no bytes arrive for the budget.
+// One atomic state records both that the timer fired and whether the shared
+// pull context was live at that instant, so classification cannot observe a
+// stall before its liveness is settled.
+type pullStallReader struct {
+	r      io.Reader
+	budget time.Duration
+	timer  *time.Timer
+	shared context.Context
+	cancel context.CancelFunc
+	// state: 0 none, 1 stalled while shared was live, 2 stalled after cancel.
+	state atomic.Int32
+}
+
+func newPullStallReader(r io.Reader, budget time.Duration, shared context.Context, cancel context.CancelFunc) *pullStallReader {
+	s := &pullStallReader{r: r, budget: budget, shared: shared, cancel: cancel}
+	s.timer = time.AfterFunc(budget, func() {
+		st := int32(1)
+		if s.shared.Err() != nil {
+			st = 2
+		}
+		if f, ok := s.shared.Value(stallDecisionHookKey{}).(func(context.Context)); ok && f != nil {
+			f(s.shared)
+		}
+		s.state.Store(st)
+		s.cancel()
+	})
+	return s
+}
+
+func (s *pullStallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil {
+		s.timer.Stop()
+	} else if n > 0 {
+		s.timer.Reset(s.budget)
+	}
+	return n, err
+}
+
+func (s *pullStallReader) stop()         { s.timer.Stop() }
+func (s *pullStallReader) stalled() bool { return s.state.Load() != 0 }
+func (s *pullStallReader) stalledFirst() bool {
+	return s.state.Load() == 1
+}
+
 // fetchEntries downloads every listed entry into tree, at most workers files
 // at once, and returns each file's SHA-256 by entry index. On the first
 // failure it cancels the shared context so in-flight downloads stop promptly,
@@ -656,13 +706,7 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 	if resp.StatusCode != http.StatusOK {
 		return "", pol.statusError("the hub", resp.StatusCode, src)
 	}
-	var stalledFirst atomic.Bool
-	body := newStallReader(io.LimitReader(resp.Body, e.Size+1), pol.Timeout, func() {
-		if ctx.Err() == nil {
-			stalledFirst.Store(true)
-		}
-		cancel()
-	})
+	body := newPullStallReader(io.LimitReader(resp.Body, e.Size+1), pol.Timeout, ctx, cancel)
 	defer body.stop()
 
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -687,7 +731,7 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 	}
 	if err != nil {
 		runFetchErrorHook(ctx)
-		return "", fetchError(ctx, body.stalled(), stalledFirst.Load(), pol.Timeout, err)
+		return "", fetchError(ctx, body.stalled(), body.stalledFirst(), pol.Timeout, err)
 	}
 	if n != e.Size {
 		return "", fmt.Errorf("the hub listed %d bytes but served %d", e.Size, n)

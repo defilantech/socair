@@ -775,6 +775,49 @@ func TestPullRepoGenuineStallBeatsLaterCancellation(t *testing.T) {
 	}
 }
 
+// The stall timer snapshots shared liveness before publishing the stall
+// state: a cancellation between the decision and the publication cannot turn
+// a genuine first stall into a cancellation effect. Falsification: publish
+// the stall before reading shared liveness and the refusal loses "stalled".
+func TestPullRepoStallDecisionPrecedesLaterCancellation(t *testing.T) {
+	t.Setenv("SOCAIR_EGRESS", "")
+	t.Setenv("SOCAIR_PULL_CONCURRENCY", "")
+	hub := &fakeHub{
+		files: map[string]string{"a.bin": "partial body that stalls"},
+		lfs:   map[string]bool{},
+		serve: map[string]string{},
+	}
+	srv := hub.start(t)
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/resolve/") && strings.HasSuffix(r.URL.Path, "/a.bin") {
+			body := hub.files["a.bin"]
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			w.Write([]byte(body[:len(body)/2]))
+			w.(http.Flusher).Flush()
+			select {
+			case <-time.After(5 * time.Second):
+			case <-r.Context().Done():
+			}
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	ctx = context.WithValue(ctx, stallDecisionHookKey{}, func(shared context.Context) {
+		once.Do(cancel)
+	})
+	s, _ := Init(t.TempDir())
+	pol := hubPolicy(srv)
+	pol.Timeout = 200 * time.Millisecond
+	_, _, err := PullRepo(ctx, s, "org/tiny", hubCommit, "", pol)
+	if err == nil || !strings.Contains(err.Error(), "a.bin") || !strings.Contains(err.Error(), "stalled") {
+		t.Fatalf("want the genuine stall naming a.bin, got %v", err)
+	}
+}
+
 // An HTTP failure on a higher-index file stops a lower-index stalled sibling,
 // and the refusal reports the HTTP failure rather than a cancellation effect.
 func TestPullRepoFailFastHTTPErrorBeatsStalledSibling(t *testing.T) {
