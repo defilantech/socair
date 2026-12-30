@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -294,37 +295,33 @@ func TestPullRepoRefusesAnEvidenceName(t *testing.T) {
 	}
 }
 
-// peakConcurrentPull runs a whole-repo pull against a fake hub whose first
-// /resolve/ request waits until a second one is in flight, or until timeout.
-// It returns the highest number of simultaneous requests observed, the event,
-// and the staged path.
-func peakConcurrentPull(t *testing.T, opts PullOptions, timeout time.Duration) (int, Event, string, error) {
+// boundedConcurrentPull runs a whole-repo pull against a fake hub that holds
+// every /resolve/ request open until want requests are in flight and no
+// further request starts in a quiet window, then releases them. It fails the
+// test unless exactly want requests were in flight at the peak, so a bound
+// cannot pass as an unbounded worker pool.
+func boundedConcurrentPull(t *testing.T, opts PullOptions, want int) (Event, string, error) {
 	t.Helper()
 	hub := newFakeHub()
+	if want > len(hub.files) {
+		want = len(hub.files)
+	}
 	srv := hub.start(t)
 	inner := srv.Config.Handler
+	requests := make(chan struct{}, 64)
+	release := make(chan struct{})
 	var mu sync.Mutex
-	inFlight, peak, requests := 0, 0, 0
-	gate := make(chan struct{})
-	var gateOnce sync.Once
+	inFlight, peak := 0, 0
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/resolve/") {
 			mu.Lock()
-			requests++
 			inFlight++
 			if inFlight > peak {
 				peak = inFlight
 			}
-			n := requests
 			mu.Unlock()
-			if n == 1 {
-				select {
-				case <-gate:
-				case <-time.After(timeout):
-				}
-			} else {
-				gateOnce.Do(func() { close(gate) })
-			}
+			requests <- struct{}{}
+			<-release
 			defer func() {
 				mu.Lock()
 				inFlight--
@@ -334,24 +331,58 @@ func peakConcurrentPull(t *testing.T, opts PullOptions, timeout time.Duration) (
 		inner.ServeHTTP(w, r)
 	})
 	s, _ := Init(t.TempDir())
-	e, staged, err := PullRepoSelectedWith(context.Background(), s, "org/tiny", hubCommit, "", Selection{}, hubPolicy(srv), opts)
+	type result struct {
+		e      Event
+		staged string
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		e, staged, err := PullRepoSelectedWith(context.Background(), s, "org/tiny", hubCommit, "", Selection{}, hubPolicy(srv), opts)
+		done <- result{e, staged, err}
+	}()
+	for i := 0; i < want; i++ {
+		select {
+		case <-requests:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatalf("only %d of %d requests started", i, want)
+		}
+	}
+	// Every request is held open: a pool bounded to want cannot start another
+	// until one finishes, while an unbounded pool starts the rest at once.
+	select {
+	case <-requests:
+		close(release)
+		t.Fatal("more requests started than the configured bound")
+	case <-time.After(100 * time.Millisecond):
+	}
 	mu.Lock()
-	defer mu.Unlock()
-	return peak, e, staged, err
+	gotPeak := peak
+	mu.Unlock()
+	if gotPeak != want {
+		close(release)
+		t.Fatalf("peak simultaneous requests = %d, want %d", gotPeak, want)
+	}
+	close(release)
+	select {
+	case res := <-done:
+		return res.e, res.staged, res.err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pull did not finish")
+	}
+	return Event{}, "", nil
 }
 
 // A whole-repo pull fetches files concurrently, four at a time by default.
 // Falsification: force workers to 1 and the peak simultaneous request count
-// is 1.
+// is 1; spawn workers unbounded and a concurrency-2 pull exceeds its bound.
 func TestPullRepoFetchesFilesConcurrently(t *testing.T) {
 	t.Setenv("SOCAIR_EGRESS", "")
 	t.Setenv("SOCAIR_PULL_CONCURRENCY", "")
-	peak, e, staged, err := peakConcurrentPull(t, PullOptions{}, 2*time.Second)
+	e, staged, err := boundedConcurrentPull(t, PullOptions{}, DefaultPullConcurrency)
 	if err != nil {
 		t.Fatalf("pull: %v", err)
-	}
-	if peak < 2 {
-		t.Fatalf("default pull fetched files one at a time: peak simultaneous requests = %d", peak)
 	}
 	if digest, _, err := modeldir.Hash(staged); err != nil || digest != e.SHA256 {
 		t.Fatalf("staged digest %s (%v), pull logged %s", digest, err, e.SHA256)
@@ -359,38 +390,32 @@ func TestPullRepoFetchesFilesConcurrently(t *testing.T) {
 }
 
 // Concurrency comes from the option when set, else SOCAIR_PULL_CONCURRENCY
-// when it is a positive integer, else 4. One is sequential in listing order;
-// invalid environment values fall back to the default.
+// when it is a positive integer, else 4. One is sequential in listing
+// order; invalid environment values fall back to the default; a count above
+// the file count clamps to it.
 func TestPullRepoConcurrencyConfiguration(t *testing.T) {
 	t.Setenv("SOCAIR_EGRESS", "")
-	const timeout = time.Second
 	for _, c := range []struct {
 		name string
 		env  string
 		opts PullOptions
-		want int // 1 means sequential; 2 means concurrent (peak >= 2)
+		want int // exact peak simultaneous requests expected
 	}{
-		{"default", "", PullOptions{}, 2},
+		{"default", "", PullOptions{}, 4},
 		{"env one is sequential", "1", PullOptions{}, 1},
 		{"option one is sequential", "", PullOptions{Concurrency: 1}, 1},
-		{"option wins over env", "1", PullOptions{Concurrency: 4}, 2},
+		{"option wins over env", "1", PullOptions{Concurrency: 4}, 4},
 		{"env value is trimmed", " 2 ", PullOptions{}, 2},
-		{"invalid env zero falls back", "0", PullOptions{}, 2},
-		{"invalid env negative falls back", "-3", PullOptions{}, 2},
-		{"invalid env text falls back", "two", PullOptions{}, 2},
-		{"large option clamps to file count", "", PullOptions{Concurrency: 1000}, 2},
+		{"invalid env zero falls back", "0", PullOptions{}, 4},
+		{"invalid env negative falls back", "-3", PullOptions{}, 4},
+		{"invalid env text falls back", "two", PullOptions{}, 4},
+		{"large option clamps to file count", "", PullOptions{Concurrency: 1000}, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("SOCAIR_PULL_CONCURRENCY", c.env)
-			peak, e, staged, err := peakConcurrentPull(t, c.opts, timeout)
+			e, staged, err := boundedConcurrentPull(t, c.opts, c.want)
 			if err != nil {
 				t.Fatalf("pull: %v", err)
-			}
-			if c.want == 1 && peak != 1 {
-				t.Fatalf("sequential pull did not fetch one request at a time: peak = %d", peak)
-			}
-			if c.want == 2 && peak < 2 {
-				t.Fatalf("concurrent pull fetched one request at a time: peak = %d", peak)
 			}
 			if digest, _, err := modeldir.Hash(staged); err != nil || digest != e.SHA256 {
 				t.Fatalf("staged digest %s (%v), pull logged %s", digest, err, e.SHA256)
@@ -673,5 +698,82 @@ func TestPullRepoSelectedParityAcrossConcurrency(t *testing.T) {
 		} else if e.SHA256 != digest {
 			t.Fatalf("the selected digest depends on concurrency: 1 = %s, 4 = %s", digest, e.SHA256)
 		}
+	}
+}
+
+// A request whose shared pull context was canceled is classified as a
+// cancellation even when its stall timer fired before the error surfaced, so
+// it cannot displace the failure that stopped the pull. Falsification: check
+// stalled before the shared context and the canceled case is not canceled.
+func TestFetchErrorClassifiesSharedCancellationFirst(t *testing.T) {
+	stall := errors.New("stall detail")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got := fetchError(ctx, true, time.Second, stall)
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("a canceled pull's request error must read as canceled: %v", got)
+	}
+	if got.Error() != stall.Error() {
+		t.Fatalf("classification changed the message: %q", got.Error())
+	}
+	live := context.Background()
+	if got := fetchError(live, true, time.Second, stall); !strings.Contains(got.Error(), "stalled") || errors.Is(got, context.Canceled) {
+		t.Fatalf("a genuine stall must stay a stall error: %v", got)
+	}
+	if got := fetchError(live, false, time.Second, stall); got != stall {
+		t.Fatalf("an uncanceled request error must pass through: %v", got)
+	}
+}
+
+// An HTTP failure on a higher-index file stops a lower-index stalled sibling,
+// and the refusal reports the HTTP failure rather than a cancellation effect.
+func TestPullRepoFailFastHTTPErrorBeatsStalledSibling(t *testing.T) {
+	t.Setenv("SOCAIR_EGRESS", "")
+	t.Setenv("SOCAIR_PULL_CONCURRENCY", "")
+	hub := &fakeHub{
+		files: map[string]string{"a.bin": "partial body that stalls", "b.bin": "fails"},
+		lfs:   map[string]bool{},
+		serve: map[string]string{},
+	}
+	srv := hub.start(t)
+	inner := srv.Config.Handler
+	partial := make(chan struct{})
+	blocked := make(chan struct{})
+	var partialOnce, blockedOnce sync.Once
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/resolve/") && strings.HasSuffix(r.URL.Path, "/a.bin"):
+			body := hub.files["a.bin"]
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			w.Write([]byte(body[:len(body)/2]))
+			w.(http.Flusher).Flush()
+			partialOnce.Do(func() { close(partial) })
+			<-r.Context().Done()
+			blockedOnce.Do(func() { close(blocked) })
+			return
+		case strings.Contains(r.URL.Path, "/resolve/") && strings.HasSuffix(r.URL.Path, "/b.bin"):
+			select {
+			case <-partial:
+			case <-time.After(5 * time.Second):
+			}
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	s, _ := Init(t.TempDir())
+	pol := hubPolicy(srv)
+	pol.Timeout = 30 * time.Second
+	_, _, err := PullRepo(context.Background(), s, "org/tiny", hubCommit, "", pol)
+	if err == nil || !strings.Contains(err.Error(), "b.bin") || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("want the HTTP failure naming b.bin, got %v", err)
+	}
+	if strings.Contains(err.Error(), "stalled") || strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("the refusal must not blame the canceled sibling: %v", err)
+	}
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stalled sibling was not canceled")
 	}
 }

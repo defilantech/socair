@@ -526,6 +526,32 @@ func (c countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// canceledByPull marks an error from a request whose shared pull context was
+// canceled, so error selection attributes the failure to that cancellation
+// rather than to this request. Its message is the wrapped error's.
+type canceledByPull struct{ err error }
+
+func (c canceledByPull) Error() string { return c.err.Error() }
+func (c canceledByPull) Unwrap() error { return c.err }
+func (c canceledByPull) Is(target error) bool {
+	return target == context.Canceled || errors.Is(c.err, target)
+}
+
+// fetchError classifies a download error. A request whose shared pull
+// context was canceled is attributed to that cancellation first, even when
+// its stall timer fired before the error surfaced, so error selection reports
+// the failure that stopped the pull rather than a sibling's cancellation
+// effect.
+func fetchError(shared context.Context, stalled bool, budget time.Duration, err error) error {
+	if shared.Err() != nil {
+		return canceledByPull{err: err}
+	}
+	if stalled {
+		return fmt.Errorf("download stalled for longer than the %s stall budget", budget)
+	}
+	return err
+}
+
 // fetchEntries downloads every listed entry into tree, at most workers files
 // at once, and returns each file's SHA-256 by entry index. On the first
 // failure it cancels the shared context so in-flight downloads stop promptly,
@@ -638,10 +664,7 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 		err = cerr
 	}
 	if err != nil {
-		if body.stalled() {
-			return "", fmt.Errorf("download stalled for longer than the %s stall budget", pol.Timeout)
-		}
-		return "", err
+		return "", fetchError(ctx, body.stalled(), pol.Timeout, err)
 	}
 	if n != e.Size {
 		return "", fmt.Errorf("the hub listed %d bytes but served %d", e.Size, n)

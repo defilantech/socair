@@ -121,10 +121,11 @@ Every command also takes `--store <path>`.
   once, and `1` fetches them one at a time in listing order. Every file is
   still hashed while written and verified against the hub's hash and size; a
   failure cancels the other downloads and refuses the whole pull, staging
-  nothing. The staged tree, manifest digest, provenance manifest, and log
-  entry do not depend on the concurrency. While a multi-file pull runs, the
-  CLI prints a progress line to stderr every ten seconds: files verified out
-  of those listed, and bytes received out of the listing's total.
+  nothing. For a successful pull, the staged tree, manifest digest,
+  provenance manifest, and log entry do not depend on the concurrency. While
+  a multi-file pull runs, the CLI prints a progress line to stderr every ten
+  seconds: files verified out of those listed, and bytes received out of the
+  listing's total.
 - The hashes a pull checks against come from the hub: the listing, for a repo
   pull, and for a single file the `--sha256` you copy from the hub's file
   page. They catch a corrupted or substituted transfer, the CDN included. They
