@@ -412,15 +412,19 @@ func isJSONNull(raw json.RawMessage) bool {
 
 // tekkenPatternValid reports whether a tekken config.pattern compiles as a
 // regex after mapping fancy-regex lookaround groups to non-capturing groups for
-// Go's RE2 parser.
+// Go's RE2 parser, rejecting a quantifier applied directly to a lookaround
+// group because fancy-regex marks lookaround non-repeatable.
 func tekkenPatternValid(pattern string) bool {
 	var b strings.Builder
+	var groups []bool // whether each open group is a lookaround
+	justLookaround := false
 	for i := 0; i < len(pattern); {
 		c := pattern[i]
 		if c == '\\' && i+1 < len(pattern) {
 			b.WriteByte(c)
 			b.WriteByte(pattern[i+1])
 			i += 2
+			justLookaround = false
 			continue
 		}
 		if c == '[' {
@@ -448,22 +452,51 @@ func tekkenPatternValid(pattern string) bool {
 				}
 				i++
 			}
+			justLookaround = false
 			continue
 		}
-		if c == '(' && i+2 < len(pattern) && pattern[i+1] == '?' {
-			if i+3 < len(pattern) && pattern[i+2] == '<' && (pattern[i+3] == '=' || pattern[i+3] == '!') {
-				b.WriteString("(?:")
-				i += 4
-				continue
+		if c == '(' {
+			lookaround := false
+			if i+2 < len(pattern) && pattern[i+1] == '?' {
+				if i+3 < len(pattern) && pattern[i+2] == '<' && (pattern[i+3] == '=' || pattern[i+3] == '!') {
+					lookaround = true
+					b.WriteString("(?:")
+					i += 4
+				} else if pattern[i+2] == '=' || pattern[i+2] == '!' {
+					lookaround = true
+					b.WriteString("(?:")
+					i += 3
+				}
 			}
-			if pattern[i+2] == '=' || pattern[i+2] == '!' {
-				b.WriteString("(?:")
-				i += 3
-				continue
+			if !lookaround {
+				b.WriteByte(c)
+				i++
 			}
+			groups = append(groups, lookaround)
+			justLookaround = false
+			continue
+		}
+		if c == ')' {
+			b.WriteByte(c)
+			i++
+			if n := len(groups); n > 0 {
+				justLookaround = groups[n-1]
+				groups = groups[:n-1]
+			}
+			continue
+		}
+		if c == '*' || c == '+' || c == '?' || (c == '{' && i+1 < len(pattern)) {
+			if justLookaround {
+				return false
+			}
+			b.WriteByte(c)
+			i++
+			justLookaround = false
+			continue
 		}
 		b.WriteByte(c)
 		i++
+		justLookaround = false
 	}
 	_, err := regexp.Compile(b.String())
 	return err == nil
