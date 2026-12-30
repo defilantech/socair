@@ -239,6 +239,19 @@ func TestTekkenNoEffectiveVocabularyNotTested(t *testing.T) {
 	}
 }
 
+func TestTekkenSpecialOnlyNotTested(t *testing.T) {
+	cfg := tokentest.TekkenConfig{Version: "v11", NumVocabTokens: 2, DefaultVocabSize: 2, DefaultNumSpecialTokens: 2}
+	vocab := []tokentest.TekkenToken{{Rank: 0, TokenBytes: []byte{0}}, {Rank: 1, TokenBytes: []byte{1}}}
+	special := []tokentest.TekkenSpecial{
+		{Rank: 0, TokenStr: "<unk>", IsControl: true},
+		{Rank: 1, TokenStr: "</s>", IsControl: true},
+	}
+	r := inspectDirBytes(t, map[string][]byte{"tekken.json": tokentest.Tekken(cfg, vocab, special)})
+	if r.Status != checks.NotTested || !strings.Contains(r.Notes, "effective vocabulary") {
+		t.Fatalf("status %s findings %v (%s), want NOT_TESTED naming the effective vocabulary", r.Status, r.Findings, r.Notes)
+	}
+}
+
 func TestTekkenBuiltInSpecialCountExceededFails(t *testing.T) {
 	c := newTekkenCase()
 	c.cfg.Version = "v7"

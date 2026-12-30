@@ -524,8 +524,8 @@ SentencePiece sees 0 duplicate pieces under the per-model-type map split, 0
 byte-piece errors, 0 non-finite UNIGRAM scores, 0 instruction, prose, or
 invisible characters in control or user-defined pieces, 0 URL-shaped pieces, and
 0 charsmap targets matching a special token or instruction across the 14790
-T5/XLM-R targets; both real charsmaps pass the trie-size and trailing-NUL
-invariants. `internlm-7b`'s `"\0"` piece is tolerated because
+T5/XLM-R targets; both real charsmaps pass the trie-size, Darts
+double-array, and trailing-NUL invariants. `internlm-7b`'s `"\0"` piece is tolerated because
 `byte_fallback` is true, as sentencepiece's `Load` rewrites it to UNUSED
 before `InitializePieces`. No normalizer target matching a default special
 name the model lacks produced a false LEAD.

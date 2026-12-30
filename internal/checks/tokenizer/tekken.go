@@ -321,8 +321,8 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		r.Notes = fmt.Sprintf("%d tokenizer inconsistenc(ies): %s. mistral-common asserts these tokenizer tables while loading a tekken file.", len(r.Findings), spans(firstN(r.Findings, 5)))
 		return out
 	}
-	if nsp+inner <= 0 {
-		r.Status, r.Notes = checks.NotTested, "tekken.json declares no effective vocabulary (default_vocab_size minus special tokens leaves no tokens)"
+	if inner <= 0 {
+		r.Status, r.Notes = checks.NotTested, "tekken.json declares no effective vocabulary: default_vocab_size leaves no ordinary tokens"
 		return out
 	}
 	if nsp > maxTableTokens || inner > maxTableTokens {
@@ -362,9 +362,9 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 			contents[tok] = true
 		}
 	}
-	mode := siblingConfigMode{strict: true, tokenizerConfigIDs: true}
+	mode := siblingConfigMode{strict: true, tokenizerConfigIDs: true, failClosed: true}
 	if !specialPresent {
-		mode = siblingConfigMode{strict: false, opaqueIDs: nsp, tokenizerConfigIDs: true}
+		mode = siblingConfigMode{strict: false, opaqueIDs: nsp, tokenizerConfigIDs: true, failClosed: true}
 	}
 	cfgLeads, cfgUnverified := checkSiblingConfigs(root, files, full, contents, int64(len(tokens)), nil, nil, map[string]bool{}, mode, fail)
 	leads = append(leads, cfgLeads...)

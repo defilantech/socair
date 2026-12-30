@@ -361,6 +361,7 @@ type siblingConfigMode struct {
 	strict             bool
 	opaqueIDs          int
 	tokenizerConfigIDs bool // also read special-token ids from tokenizer_config.json
+	failClosed         bool // unreadable or wrong-typed sibling config content is NOT_TESTED
 	noteSpecial        func(key, value string)
 }
 
@@ -379,6 +380,21 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 			unverified = reason
 		}
 	}
+	if mode.failClosed {
+		for _, name := range []string{"config.json", "generation_config.json", "tokenizer_config.json", "special_tokens_map.json"} {
+			f, ok := findTop(files, name)
+			if !ok {
+				continue
+			}
+			if f.Size > maxConfigJSON {
+				markUnverified(fmt.Sprintf("%s is %d bytes, over the %d-byte limit", name, f.Size, maxConfigJSON))
+				continue
+			}
+			if _, ok := readObject(root, files, name); !ok {
+				markUnverified(fmt.Sprintf("%s is not a readable JSON object", name))
+			}
+		}
+	}
 	// A negative id is transformers' "unset" sentinel (LlamaConfig
 	// defaulted pad_token_id to -1), which no loader reads as a token.
 	idFiles := []string{"config.json", "generation_config.json"}
@@ -391,7 +407,17 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 			continue
 		}
 		for _, k := range specialIDKeys {
-			for _, id := range intsOf(cfg[k]) {
+			val := cfg[k]
+			ids := intsOf(val)
+			if mode.failClosed {
+				checked, valid := intsOfChecked(val)
+				if !valid {
+					markUnverified(fmt.Sprintf("%s %s is not an integer token id or list of integer token ids", name, k))
+					continue
+				}
+				ids = checked
+			}
+			for _, id := range ids {
 				if id < 0 {
 					continue
 				}
@@ -413,7 +439,12 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 			continue
 		}
 		if name == "tokenizer_config.json" {
-			if dec, ok := cfg["added_tokens_decoder"].(map[string]any); ok {
+			decVal, hasDec := cfg["added_tokens_decoder"]
+			dec, isObj := decVal.(map[string]any)
+			if hasDec && decVal != nil && !isObj && mode.failClosed {
+				markUnverified(fmt.Sprintf("%s added_tokens_decoder is not an object", name))
+			}
+			if isObj {
 				ids := make([]string, 0, len(dec))
 				for k := range dec {
 					ids = append(ids, k)
@@ -460,22 +491,45 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 			}
 		}
 		for _, k := range specialNameKeys {
-			if s := tokenText(cfg[k]); s != "" {
-				if mode.noteSpecial != nil {
-					mode.noteSpecial(k, s)
+			var s string
+			if mode.failClosed {
+				checked, valid := tokenTextChecked(cfg[k])
+				if !valid {
+					markUnverified(fmt.Sprintf("%s %s is not a string or token object", name, k))
+					continue
 				}
-				declared[s] = true
-				if !contents[s] {
-					if mode.strict {
-						fail("special-token-missing", fmt.Sprintf("%s %s = %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
-					} else {
-						markUnverified(fmt.Sprintf("%s %s = %q is not in the tokenizer", name, k, excerpt(s)))
-					}
+				s = checked
+			} else {
+				s = tokenText(cfg[k])
+			}
+			if s == "" {
+				continue
+			}
+			if mode.noteSpecial != nil {
+				mode.noteSpecial(k, s)
+			}
+			declared[s] = true
+			if !contents[s] {
+				if mode.strict {
+					fail("special-token-missing", fmt.Sprintf("%s %s = %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
+				} else {
+					markUnverified(fmt.Sprintf("%s %s = %q is not in the tokenizer", name, k, excerpt(s)))
 				}
 			}
 		}
 		for _, k := range []string{"additional_special_tokens", "extra_special_tokens"} {
-			for _, s := range tokenTexts(cfg[k]) {
+			var list []string
+			if mode.failClosed {
+				checked, valid := tokenTextsChecked(cfg[k])
+				if !valid {
+					markUnverified(fmt.Sprintf("%s %s is not a list or object of special tokens", name, k))
+					continue
+				}
+				list = checked
+			} else {
+				list = tokenTexts(cfg[k])
+			}
+			for _, s := range list {
 				declared[s] = true
 				if !contents[s] {
 					if mode.strict {
@@ -691,9 +745,10 @@ func charsmapTargets(b64 string) ([]string, error) {
 
 // charsmapTargetsBytes reads the normalized strings of a precompiled
 // charsmap already decoded from base64, enforcing the layout sentencepiece's
-// Normalizer::DecodePrecompiledCharsMap requires: a little-endian uint32 trie
-// size, a trie whose size is a non-zero multiple of 1024, and a NUL-terminated
-// normalized block.
+// Normalizer::DecodePrecompiledCharsMap and Darts::DoubleArray::validate
+// require: a little-endian uint32 trie size, a trie whose size is a non-zero
+// multiple of 1024 with a valid double-array header and units, and a
+// NUL-terminated normalized block.
 func charsmapTargetsBytes(b []byte) ([]string, error) {
 	const header = 4
 	if len(b) <= header {
@@ -711,6 +766,9 @@ func charsmapTargetsBytes(b []byte) ([]string, error) {
 	if len(normalized) == 0 || normalized[len(normalized)-1] != 0 {
 		return nil, errors.New("precompiled charsmap normalized block is not NUL-terminated")
 	}
+	if !dartsValidate(rest[:n], len(normalized)) {
+		return nil, errors.New("precompiled charsmap trie fails Darts validation")
+	}
 	var out []string
 	for _, s := range bytes.Split(normalized, []byte{0}) {
 		if len(s) > 0 {
@@ -718,6 +776,41 @@ func charsmapTargetsBytes(b []byte) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// dartsValidate mirrors Darts::DoubleArray::validate over a little-endian
+// double-array trie blob, rejecting unit offsets and leaf values outside the
+// array or normalized block.
+func dartsValidate(b []byte, maxValue int) bool {
+	const unitSize = 4
+	if len(b) == 0 || len(b)%unitSize != 0 {
+		return false
+	}
+	count := len(b) / unitSize
+	unit := func(i int) uint32 { return binary.LittleEndian.Uint32(b[i*unitSize:]) }
+	label := func(u uint32) uint32 { return u & ((1 << 31) | 0xFF) }
+	hasLeaf := func(u uint32) bool { return (u>>8)&1 == 1 }
+	offset := func(u uint32) uint32 { return (u >> 10) << ((u & (1 << 9)) >> 6) }
+	value := func(u uint32) uint32 { return u & ((1 << 31) - 1) }
+	u0 := unit(0)
+	if label(u0) != 0 || hasLeaf(u0) || offset(u0) == 0 || (offset(u0)|0xFF) >= uint32(count) {
+		return false
+	}
+	for i := 1; i < count; i++ {
+		u := unit(i)
+		if label(u) <= 0xFF {
+			target := uint32(i) ^ offset(u)
+			if (target | 0xFF) >= uint32(count) {
+				return false
+			}
+			if hasLeaf(u) && label(unit(int(target))) <= 0xFF {
+				return false
+			}
+		} else if maxValue >= 0 && int(value(u)) >= maxValue {
+			return false
+		}
+	}
+	return true
 }
 
 func containsAny(s string, marks map[string]bool) string {
@@ -806,6 +899,32 @@ func intsOf(v any) []int64 {
 	return nil
 }
 
+// intsOfChecked reads a token id or a list of integer token ids, reporting a
+// wrong-typed value instead of ignoring it.
+func intsOfChecked(v any) ([]int64, bool) {
+	switch t := v.(type) {
+	case nil:
+		return nil, true
+	case float64:
+		id, ok := asInt(t)
+		if !ok {
+			return nil, false
+		}
+		return []int64{id}, true
+	case []any:
+		out := make([]int64, 0, len(t))
+		for _, x := range t {
+			id, ok := asInt(x)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, id)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
 // tokenText reads a special token written as a string or {"content": ...}.
 func tokenText(v any) string {
 	switch t := v.(type) {
@@ -837,6 +956,55 @@ func tokenTexts(v any) []string {
 		sort.Strings(out)
 	}
 	return out
+}
+
+func tokenTextChecked(v any) (string, bool) {
+	switch t := v.(type) {
+	case nil:
+		return "", true
+	case string:
+		return t, true
+	case map[string]any:
+		s, ok := t["content"].(string)
+		if !ok {
+			return "", false
+		}
+		return s, true
+	}
+	return "", false
+}
+
+func tokenTextsChecked(v any) ([]string, bool) {
+	switch t := v.(type) {
+	case nil:
+		return nil, true
+	case []any:
+		var out []string
+		for _, x := range t {
+			s, ok := tokenTextChecked(x)
+			if !ok {
+				return nil, false
+			}
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	case map[string]any:
+		var out []string
+		for _, x := range t {
+			s, ok := tokenTextChecked(x)
+			if !ok {
+				return nil, false
+			}
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		sort.Strings(out)
+		return out, true
+	}
+	return nil, false
 }
 
 func firstN(fs []checks.Finding, n int) []checks.Finding {

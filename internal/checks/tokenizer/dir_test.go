@@ -56,6 +56,18 @@ func TestInspectDirValidatesSiblingConfigs(t *testing.T) {
 	if r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"3":{"content":"<|evil|>","special":true}}}`)}); r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-config-mismatch") {
 		t.Errorf("tokenizer.model with conflicting added token: status %s findings %v, want FAIL tokenizer-config-mismatch", r.Status, r.Findings)
 	}
+	if r := inspectDirBytes(t, map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{`)}); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
+		t.Errorf("tekken with malformed tokenizer_config.json: status %s (%s), want NOT_TESTED", r.Status, r.Notes)
+	}
+	if r := inspectDirBytes(t, map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"bos_token_id":"999"}`)}); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
+		t.Errorf("tekken with wrong-typed bos_token_id: status %s (%s), want NOT_TESTED", r.Status, r.Notes)
+	}
+	if r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": sp, "config.json": []byte(`{`)}); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
+		t.Errorf("tokenizer.model with malformed config.json: status %s (%s), want NOT_TESTED", r.Status, r.Notes)
+	}
+	if r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": sp, "special_tokens_map.json": []byte(`{"additional_special_tokens":5}`)}); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
+		t.Errorf("tokenizer.model with wrong-typed additional_special_tokens: status %s (%s), want NOT_TESTED", r.Status, r.Notes)
+	}
 	if r := inspectDirBytes(t, map[string][]byte{
 		"tekken.json":           tk,
 		"config.json":           []byte(`{"bos_token_id":0,"eos_token_id":1}`),

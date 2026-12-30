@@ -104,6 +104,26 @@ func TestSentencePieceUnigramNonFiniteScoreFails(t *testing.T) {
 	})
 }
 
+func TestSentencePieceUnigramNeedsNormalPiece(t *testing.T) {
+	t.Run("unknown only", func(t *testing.T) {
+		m := tokentest.SPModel{ModelType: 1, Pieces: []tokentest.SPPiece{{Piece: "<unk>", Type: 2}}}
+		r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)})
+		if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-table-mismatch") {
+			t.Fatalf("status %s findings %v, want FAIL tokenizer-table-mismatch", r.Status, r.Findings)
+		}
+	})
+	t.Run("byte pieces only with byte_fallback", func(t *testing.T) {
+		m := tokentest.SPModel{ModelType: 1, ByteFallback: true}
+		for i := 0; i < 256; i++ {
+			m.Pieces = append(m.Pieces, tokentest.SPPiece{Piece: fmt.Sprintf("<0x%02X>", i), Type: 6})
+		}
+		r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)})
+		if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-table-mismatch") {
+			t.Fatalf("status %s findings %v, want FAIL tokenizer-table-mismatch", r.Status, r.Findings)
+		}
+	})
+}
+
 // Normalizer::DecodePrecompiledCharsMap rejects a malformed blob; the row is
 // NOT_TESTED rather than PASS when the charsmap cannot be read.
 func TestSentencePieceMalformedCharsmapNotTested(t *testing.T) {
@@ -113,6 +133,7 @@ func TestSentencePieceMalformedCharsmapNotTested(t *testing.T) {
 		"unaligned trie":    append([]byte{0x01, 0x04, 0x00, 0x00}, make([]byte, 1026)...),
 		"trie exceeds blob": append([]byte{0x00, 0x08, 0x00, 0x00}, make([]byte, 1024)...),
 		"no trailing NUL":   append([]byte{0x00, 0x04, 0x00, 0x00}, append(make([]byte, 1024), []byte("abc")...)...),
+		"zero root offset":  append([]byte{0x00, 0x04, 0x00, 0x00}, append(make([]byte, 1024), []byte("a\x00")...)...),
 	}
 	for name, blob := range cases {
 		m := spUnigramModel()

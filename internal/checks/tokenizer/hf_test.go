@@ -2,6 +2,7 @@ package tokenizer
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,11 +13,14 @@ import (
 	"github.com/defilantech/socair/internal/modeldir"
 )
 
-// validCharsmap builds a precompiled charsmap that satisfies sentencepiece's
-// decode invariants: a 1024-byte trie followed by NUL-terminated targets.
+// validCharsmap builds a precompiled charsmap whose header and Darts
+// double-array trie pass sentencepiece's validation: a 1024-byte trie with a
+// non-zero root offset, followed by NUL-terminated targets.
 func validCharsmap(targets ...string) []byte {
 	blob := []byte{0x00, 0x04, 0x00, 0x00}
-	blob = append(blob, make([]byte, 1024)...)
+	trie := make([]byte, 1024)
+	binary.LittleEndian.PutUint32(trie[:4], 1024)
+	blob = append(blob, trie...)
 	for _, t := range targets {
 		blob = append(blob, []byte(t)...)
 		blob = append(blob, 0)
@@ -203,6 +207,7 @@ func TestPrecompiledCharsmapMalformedIsNotTested(t *testing.T) {
 		"unaligned trie":    append([]byte{0x01, 0x04, 0x00, 0x00}, make([]byte, 1025)...),
 		"trie exceeds blob": append([]byte{0x00, 0x08, 0x00, 0x00}, make([]byte, 1024)...),
 		"no trailing NUL":   append([]byte{0x00, 0x04, 0x00, 0x00}, append(make([]byte, 1024), []byte("abc")...)...),
+		"zero root offset":  append([]byte{0x00, 0x04, 0x00, 0x00}, append(make([]byte, 1024), []byte("a\x00")...)...),
 	}
 	for name, blob := range cases {
 		f := cleanTokenizer()

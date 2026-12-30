@@ -566,7 +566,7 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 	marks := map[string]bool{}
 	var byteFound [256]bool
 	unknownID := -1
-	controls, userDefined, bytePieces := 0, 0, 0
+	controls, userDefined, bytePieces, normalPieces := 0, 0, 0, 0
 
 	if modelType == spModelTypeUnigram {
 		for i, p := range m.Pieces {
@@ -598,6 +598,9 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 			continue
 		}
 		isNormalGroup := ptype == spTypeNormal || ptype == spTypeUserDefined || ptype == spTypeUnused
+		if isNormalGroup {
+			normalPieces++
+		}
 		seen := normalSeen
 		if reservedMap && !isNormalGroup {
 			seen = reservedSeen
@@ -655,6 +658,9 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 		}
 	}
 
+	if modelType == spModelTypeUnigram && normalPieces == 0 {
+		fail("tokenizer-table-mismatch", "no normal piece", "a UNIGRAM model requires at least one NORMAL, USER_DEFINED, or UNUSED piece for its trie")
+	}
 	if unknownID < 0 && !byteFallback {
 		fail("tokenizer-table-mismatch", "no UNKNOWN piece", "sentencepiece requires an UNKNOWN piece when byte_fallback is false")
 	}
@@ -738,7 +744,7 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 			contents[tok] = true
 		}
 	}
-	cfgLeads, cfgUnverified := checkSiblingConfigs(root, files, full, contents, int64(len(tokens)), nil, nil, map[string]bool{}, siblingConfigMode{strict: false, tokenizerConfigIDs: true}, fail)
+	cfgLeads, cfgUnverified := checkSiblingConfigs(root, files, full, contents, int64(len(tokens)), nil, nil, map[string]bool{}, siblingConfigMode{strict: false, tokenizerConfigIDs: true, failClosed: true}, fail)
 	leads = append(leads, cfgLeads...)
 	if len(r.Findings) > 0 {
 		r.Status = checks.Fail
