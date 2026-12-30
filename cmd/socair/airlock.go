@@ -221,21 +221,22 @@ func airlockIngest(args []string) error {
 
 func airlockPromote(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("attestation", "report", "store"); err != nil {
+	if err := fs.allow("attestation", "provenance", "report", "store"); err != nil {
 		return err
 	}
 	if fs.val("report") != "" {
 		return errors.New("promote takes a signed attestation, not a bare report: sign it with `socair sign`, then pass --attestation")
 	}
 	if len(fs.pos) != 1 || fs.val("attestation") == "" {
-		return errors.New("usage: socair airlock promote <artifact> --attestation <attestation.dsse.json> [--store <path>]")
+		return errors.New("usage: socair airlock promote <artifact> --attestation <attestation.dsse.json> [--provenance <provenance.json>] [--store <path>]")
 	}
 	s, err := airlock.Open(storeRoot(fs))
 	if err != nil {
 		return err
 	}
 	artifact := fs.pos[0]
-	ev, err := airlock.Promote(s, artifact, fs.val("attestation"))
+	opts := airlock.PromoteOptions{Provenance: fs.val("provenance")}
+	ev, err := airlock.PromoteWith(s, artifact, fs.val("attestation"), opts)
 	if err != nil {
 		return err
 	}

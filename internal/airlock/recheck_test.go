@@ -2,6 +2,8 @@ package airlock
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"os"
@@ -585,6 +587,180 @@ func TestRecheckEvidenceRoundTrips(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(s.CleanPath(id)); len(entries) != 4 {
 		t.Errorf("a temp file was left behind: %v", entries)
+	}
+}
+
+// pulledPromotedDirectory pulls org/tiny, scans it with its staged provenance,
+// promotes it, and clears SOCAIR_PROVENANCE. It returns the clean id.
+func pulledPromotedDirectory(t *testing.T, s *Store) string {
+	t.Helper()
+	t.Setenv("SOCAIR_EGRESS", "")
+	srv := newFakeHub().start(t)
+	e, staged, err := PullRepo(context.Background(), s, "org/tiny", hubCommit, "", hubPolicy(srv))
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	for _, k := range []string{"SOCAIR_REPO_MIRROR", "SOCAIR_DENYLIST", "SOCAIR_ACCEPTED_BY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("SOCAIR_PROVENANCE", filepath.Join(s.StagingPath(e.SHA256), ProvenanceFile))
+	d, err := engine.Scan(staged)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	var prov report.Status
+	for _, c := range d.Checks {
+		if c.Name == "Hash, provenance, lineage" {
+			prov = c.Status
+		}
+	}
+	if prov != report.StatusPass {
+		t.Fatalf("fixture provenance row is %q, want PASS", prov)
+	}
+	if _, err := Promote(s, staged, acceptedTicket(t, s, d, 24*time.Hour)); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	t.Setenv("SOCAIR_PROVENANCE", "")
+	return e.SHA256
+}
+
+// Repro of #415: a promoted model whose staging entry was pruned flags the
+// provenance row on rescan unless promote carried the manifest into clean/.
+func TestRecheckRescanUsesCleanProvenanceAfterStagingPruned(t *testing.T) {
+	s := trustedStore(t)
+	noFeed(t)
+	id := pulledPromotedDirectory(t, s)
+	if err := os.RemoveAll(s.StagingPath(id)); err != nil {
+		t.Fatal(err)
+	}
+	rc := recheckOnly(t, s, RecheckOptions{Rescan: true})
+	if !rc.Rescan.Ran {
+		t.Fatalf("rescan did not run: %+v", rc.Rescan)
+	}
+	if rc.Outcome != OutcomeUnchanged || rc.Rescan.WouldWithhold || len(rc.Rescan.Changed) != 0 {
+		t.Fatalf("a promoted model whose staging was pruned must stay unchanged: outcome=%s reason=%s rescan=%+v",
+			rc.Outcome, rc.Reason, rc.Rescan)
+	}
+}
+
+// TestRecheckRescanFallsBackToStagedProvenance: a promoted model that predates
+// the clean provenance copy still rescans with its staged manifest.
+func TestRecheckRescanFallsBackToStagedProvenance(t *testing.T) {
+	s := trustedStore(t)
+	noFeed(t)
+	id := pulledPromotedDirectory(t, s)
+	_ = os.Remove(filepath.Join(s.CleanPath(id), ProvenanceFile))
+	rc := recheckOnly(t, s, RecheckOptions{Rescan: true})
+	if !rc.Rescan.Ran || rc.Outcome != OutcomeUnchanged || rc.Rescan.WouldWithhold {
+		t.Fatalf("a rescan must still read the staged provenance: outcome=%s reason=%s rescan=%+v",
+			rc.Outcome, rc.Reason, rc.Rescan)
+	}
+}
+
+// promotedReviewedLead promotes an artifact whose row 0 is LEAD, cleared by a
+// signed internal review that expires after expiresIn. It returns the id and
+// the reviewed row's name.
+func promotedReviewedLead(t *testing.T, s *Store, expiresIn time.Duration) (string, string) {
+	t.Helper()
+	artifact, d := authorizedArtifact(t)
+	withholdForLeads(d, 0)
+	revKey, revPub := genKeyPair(t, t.TempDir(), "reviewer")
+	if _, err := s.TrustReviewer(revPub); err != nil {
+		t.Fatal(err)
+	}
+	opRing := attest.Keyring{testKeyID(t): testKey.Public().(ed25519.PublicKey)}
+	v, err := attest.Verify(envelopeFor(t, d), opRing)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	ts := time.Now().UTC()
+	rawRev, err := attest.ReviewLeads(v, revKey, "Alice Reviewer", ts.Add(expiresIn), "reviewed the lead", nil, ts)
+	if err != nil {
+		t.Fatalf("ReviewLeads: %v", err)
+	}
+	revRing, err := s.ReviewerKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cond, err := attest.ConditionalWith(v, nil, nil, rawRev, revRing, ts)
+	if err != nil {
+		t.Fatalf("ConditionalWith: %v", err)
+	}
+	if _, err := Promote(s, artifact, writeReport(t, &cond)); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	return d.Artifact.SHA256, d.Checks[0].Name
+}
+
+// leadRowRescan makes the rescan return row as LEAD, and with extra true one
+// more row as LEAD, whose name it stores in newLead.
+func leadRowRescan(t *testing.T, row string, extra bool, newLead *string) func() {
+	t.Helper()
+	prev := rescanWith
+	rescanWith = func(path string, mode engine.Mode, in engine.Inputs) (*report.Document, error) {
+		d, err := prev(path, mode, in)
+		if err != nil {
+			return nil, err
+		}
+		seenNew := false
+		for i := range d.Checks {
+			if d.Checks[i].Name == row {
+				d.Checks[i].Status = report.StatusLead
+				d.Checks[i].Evidence = "auto_map -> modeling_custom.py"
+			} else if extra && !seenNew {
+				seenNew = true
+				if newLead != nil {
+					*newLead = d.Checks[i].Name
+				}
+				d.Checks[i].Status = report.StatusLead
+				d.Checks[i].Evidence = "content condition"
+			}
+		}
+		return d, nil
+	}
+	return func() { rescanWith = prev }
+}
+
+// Repro of #415: a LEAD row the attestation's valid internal review cleared
+// must not withhold on rescan.
+func TestRecheckRescanHonoursReviewedLeads(t *testing.T) {
+	s := trustedStore(t)
+	noFeed(t)
+	id, row := promotedReviewedLead(t, s, time.Hour)
+	if m := modelByID(t, s, id, time.Now()); m.Stage != StageApproved {
+		t.Fatalf("promoted model stage %s: %s", m.Stage, m.StageReason)
+	}
+	t.Cleanup(leadRowRescan(t, row, false, nil))
+	rc := recheckOnly(t, s, RecheckOptions{Rescan: true})
+	if !rc.Rescan.Ran || rc.Rescan.WouldWithhold || rc.Outcome != OutcomeUnchanged || len(rc.Flags) != 0 {
+		t.Fatalf("a reviewed LEAD row must not withhold: %+v", rc)
+	}
+}
+
+func TestRecheckRescanFlagsExpiredLeadReview(t *testing.T) {
+	s := trustedStore(t)
+	noFeed(t)
+	_, row := promotedReviewedLead(t, s, time.Hour)
+	base := time.Now()
+	now = func() time.Time { return base.Add(2 * time.Hour) }
+	t.Cleanup(func() { now = time.Now })
+	t.Cleanup(leadRowRescan(t, row, false, nil))
+	rc := recheckOnly(t, s, RecheckOptions{Rescan: true})
+	if rc.Outcome != OutcomeFlagged || !strings.Contains(rc.Reason, row+" is LEAD") {
+		t.Fatalf("an expired review must flag the LEAD row: %+v", rc)
+	}
+}
+
+func TestRecheckRescanFlagsANewLeadBeyondReview(t *testing.T) {
+	s := trustedStore(t)
+	noFeed(t)
+	_, row := promotedReviewedLead(t, s, time.Hour)
+	var newLead string
+	t.Cleanup(leadRowRescan(t, row, true, &newLead))
+	rc := recheckOnly(t, s, RecheckOptions{Rescan: true})
+	if rc.Outcome != OutcomeFlagged || !rc.Rescan.WouldWithhold || len(rc.Rescan.Withholding) != 1 ||
+		newLead == "" || !strings.Contains(rc.Rescan.Withholding[0], newLead) {
+		t.Fatalf("only the new LEAD row must withhold: %+v (new %q)", rc.Rescan, newLead)
 	}
 }
 

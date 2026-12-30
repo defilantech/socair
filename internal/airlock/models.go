@@ -331,7 +331,7 @@ func (s *Store) cleanArtifact(dir string) string {
 	}
 	found := ""
 	for _, e := range entries {
-		if e.Name() == attestationDoc || e.Name() == attestationEnvelope || e.Name() == RecheckFile {
+		if storeMetadata(e.Name()) {
 			continue
 		}
 		if found != "" {
