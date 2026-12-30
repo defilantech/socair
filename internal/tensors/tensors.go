@@ -103,26 +103,71 @@ func File(path, sha string) (*Manifest, error) {
 // if the caller has it, or empty. A file in another format holds no tensors
 // this package reads, and is skipped; the caller names those files elsewhere.
 func Dir(dir string, files []string, digest string) (*Manifest, error) {
-	m := &Manifest{Schema: Schema, ValueEncoding: ValueEncoding,
-		Artifact: Artifact{Name: filepath.Base(dir), Format: "model directory", SHA256: digest}}
+	b := NewDirBuilder(filepath.Base(dir), digest)
 	for _, rel := range files {
 		p := filepath.Join(dir, filepath.FromSlash(rel))
-		if !isTensorFile(p) {
-			continue
-		}
-		_, ts, unread, err := fileTensors(p, rel)
-		if err != nil {
-			m.Unread = append(m.Unread, rel+": "+err.Error())
-			continue
-		}
-		m.Tensors = append(m.Tensors, ts...)
-		m.Unread = append(m.Unread, unread...)
-		if len(m.Tensors) > maxTensors {
-			return nil, fmt.Errorf("more than %d tensors", maxTensors)
+		if err := b.Add(rel, FingerprintDirFile(p, rel)); err != nil {
+			return nil, err
 		}
 	}
-	m.sort()
-	return m, nil
+	return b.Manifest(), nil
+}
+
+// FileFingerprints is what FingerprintDirFile read of one file of a model
+// directory: whether it is a tensor container, and its fingerprints or error.
+type FileFingerprints struct {
+	TensorFile bool
+	Tensors    []Tensor
+	Unread     []string
+	Err        error
+}
+
+// FingerprintDirFile fingerprints one file of a model directory, rel its
+// slash path, as tensors.Dir does while it holds the file. A file that is
+// not GGUF or safetensors yields TensorFile false.
+func FingerprintDirFile(path, rel string) FileFingerprints {
+	if !isTensorFile(path) {
+		return FileFingerprints{}
+	}
+	_, ts, unread, err := fileTensors(path, rel)
+	return FileFingerprints{TensorFile: true, Tensors: ts, Unread: unread, Err: err}
+}
+
+// DirBuilder builds the manifest tensors.Dir returns from per-file results
+// captured while each file was at hand. Add must be called in the source
+// files' order: it applies Dir's unread prefix, tensor cap, and sort.
+type DirBuilder struct {
+	m *Manifest
+}
+
+// NewDirBuilder starts a model directory manifest named name for the subject
+// digest.
+func NewDirBuilder(name, digest string) *DirBuilder {
+	return &DirBuilder{m: &Manifest{Schema: Schema, ValueEncoding: ValueEncoding,
+		Artifact: Artifact{Name: name, Format: "model directory", SHA256: digest}}}
+}
+
+// Add appends one file's fingerprints, mirroring Dir's loop.
+func (b *DirBuilder) Add(rel string, fp FileFingerprints) error {
+	if !fp.TensorFile {
+		return nil
+	}
+	if fp.Err != nil {
+		b.m.Unread = append(b.m.Unread, rel+": "+fp.Err.Error())
+		return nil
+	}
+	b.m.Tensors = append(b.m.Tensors, fp.Tensors...)
+	b.m.Unread = append(b.m.Unread, fp.Unread...)
+	if len(b.m.Tensors) > maxTensors {
+		return fmt.Errorf("more than %d tensors", maxTensors)
+	}
+	return nil
+}
+
+// Manifest finishes and returns the manifest, sorted as Dir sorts its own.
+func (b *DirBuilder) Manifest() *Manifest {
+	b.m.sort()
+	return b.m
 }
 
 func (m *Manifest) sort() {

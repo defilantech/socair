@@ -289,6 +289,19 @@ func hfBlobsDir(realDir string) string {
 // walk visits every file under dir in the scan's rules, calling read for
 // each to get its digest and size, and returns the files sorted by path.
 func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File, []Excluded, error) {
+	order, excluded, err := walkOrder(dir, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	files := append([]File(nil), order...)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, excluded, nil
+}
+
+// walkOrder is walk before sorting: files are in the order filepath.WalkDir
+// visits them, which is the order Snapshot copies them and the order copy
+// errors surface.
+func walkOrder(dir string, read func(src, rel string) (string, int64, error)) ([]File, []Excluded, error) {
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, nil, err
@@ -384,7 +397,6 @@ func walk(dir string, read func(src, rel string) (string, int64, error)) ([]File
 	if len(files) == 0 {
 		return nil, nil, errors.New("the directory holds no files")
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, excluded, nil
 }
 

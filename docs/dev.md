@@ -30,9 +30,14 @@ and build.
 A full scan copies the artifact into a private, read-only snapshot and hashes
 it while copying; every check reads the snapshot, so the hash in the
 attestation is the hash of the bytes that were checked, even if the original
-changes mid-scan. The snapshot needs free space equal to the artifact's size in
-the temp directory; set `SOCAIR_SCAN_TMP` to a volume with room. It is removed
-when the scan ends.
+changes mid-scan. For a single file the snapshot needs free space equal to the
+file's size. For a model directory the non-weight files stay in the snapshot
+and each weight file is copied, checked, and released before the next, so it
+needs room for the non-weight files plus the largest weight file; classes that
+read the whole directory together keep the full copy (Tier 2, a model-path
+tensor reference, feed lineage fingerprints, a verified shards-method OMS
+signature, or an ONNX file). Set `SOCAIR_SCAN_TMP` to a volume with room. It is
+removed when the scan ends.
 
 ## Scanning a model directory
 
@@ -40,9 +45,11 @@ when the scan ends.
 (`~/.cache/huggingface/hub/models--org--name/snapshots/<commit>`) as one
 artifact:
 
-- Every file is snapshotted and hashed. Symlinks to files are followed (a
-  cache snapshot is built of them); symlinked directories and tool metadata
-  (`.git`, `.cache`, `__pycache__`) are excluded and named in the report.
+- Every file is snapshotted and hashed; weight files are copied one at a time
+  and released after their checks, so the scratch peak is the non-weight files
+  plus one weight file. Symlinks to files are followed (a cache snapshot is
+  built of them); symlinked directories and tool metadata (`.git`, `.cache`,
+  `__pycache__`) are excluded and named in the report.
 - The subject is the digest of the canonical manifest:
   `socair.modeldir/v1\n` then `<sha256> <size> <path>\n` per file, sorted by
   path. The report lists every file with its hash and role.

@@ -37,8 +37,9 @@ func ggufLicense(m *gguf.Manifest, in string) ([]license.Claim, []license.BaseMo
 // dirLicense reads what a model directory says about its license: the model
 // card's front matter, the LICENSE files at its top level, and the license
 // keys of every GGUF in it. GGUF files that say the same are read as one
-// statement, naming how many files carry it.
-func dirLicense(root string, files []modeldir.File) license.Identification {
+// statement, naming how many files carry it. header provides each GGUF's
+// metadata, from the snapshot copy when a directory scan streams files.
+func dirLicense(root string, files []modeldir.File, header func(modeldir.File) (*gguf.Manifest, error)) license.Identification {
 	at := func(f modeldir.File) string { return filepath.Join(root, filepath.FromSlash(f.Path)) }
 	var claims []license.Claim
 	var bases []license.BaseModel
@@ -91,7 +92,7 @@ func dirLicense(root string, files []modeldir.File) license.Identification {
 		if f.Role != modeldir.RoleWeights || strings.ToLower(path.Ext(f.Path)) != ".gguf" {
 			continue
 		}
-		m, err := gguf.ReadHeader(at(f))
+		m, err := header(f)
 		if err != nil {
 			claims = append(claims, unreadClaim("GGUF general.license in "+f.Path, fmt.Errorf("the GGUF metadata could not be read: %w", err)))
 			continue

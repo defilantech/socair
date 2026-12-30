@@ -121,10 +121,11 @@ scan roots writable only by the operator: the chart mounts
 a model share read-only, and only Socair writes `incoming/`. Closing the
 window needs the engine to open the artifact through an
 [`os.Root`](https://pkg.go.dev/os#Root) on the scan root, which it does not do
-today. Once the engine has taken its snapshot, every check reads the snapshot,
-so a swap after that point changes nothing. A scan root is a directory tree as
-its paths see it: a mount point inside it, such as a bind mount of another
-directory, is inside it too.
+today. Once the engine has copied a file into its snapshot, every check reads
+that private copy, so a swap after that point changes nothing; a directory scan
+copies each weight file before its checks and releases it after. A scan root is
+a directory tree as its paths see it: a mount point inside it, such as a bind
+mount of another directory, is inside it too.
 
 **Static files.** With `--web`, the build is read through an `os.Root` on its
 directory, so neither a `..` in the request, encoded or not, nor a symlink in

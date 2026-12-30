@@ -1,0 +1,413 @@
+package engine
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/defilantech/socair/internal/diskfree"
+	"github.com/defilantech/socair/internal/gguf/gguftest"
+	"github.com/defilantech/socair/internal/modeldir"
+	"github.com/defilantech/socair/internal/onnx/onnxtest"
+	"github.com/defilantech/socair/internal/openvino/openvinotest"
+	"github.com/defilantech/socair/internal/report"
+	"github.com/defilantech/socair/internal/safetensors/safetensorstest"
+	"github.com/defilantech/socair/internal/tensors"
+	"github.com/defilantech/socair/internal/tier2"
+)
+
+func parityStart() time.Time { return time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC) }
+
+func scanParity(t *testing.T, dir string, refs *references) {
+	t.Helper()
+	if refs == nil {
+		refs = &references{}
+	}
+	start := parityStart()
+	got, err := scanDir(dir, start, refs, Inputs{noEnv: true}, nil, nil)
+	if err != nil {
+		t.Fatalf("streaming scan: %v", err)
+	}
+	want, err := scanDirFull(dir, start, refs, Inputs{noEnv: true}, nil, nil)
+	if err != nil {
+		t.Fatalf("full scan: %v", err)
+	}
+	g, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(g, w) {
+		t.Fatalf("streaming report differs from full-snapshot report:\nstream: %s\nfull:   %s", g, w)
+	}
+}
+
+func TestDirectoryScanStreamingMatchesFullSnapshot(t *testing.T) {
+	gap := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+	cases := map[string]func(t *testing.T) string{
+		"clean repo": func(t *testing.T) string { return modelRepo(t, nil) },
+		"malformed shard": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{"model-2.safetensors": string(gap)})
+		},
+		"index agrees": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{
+				"model.safetensors.index.json": `{"weight_map":{"model.embed_tokens.weight":"model.safetensors","model.norm.weight":"model.safetensors"}}`,
+			})
+		},
+		"index disagrees": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{
+				"model.safetensors.index.json": `{"weight_map":{"model.embed_tokens.weight":"model.safetensors","lm_head.weight":"model.safetensors"}}`,
+			})
+		},
+		"gguf clean": func(t *testing.T) string {
+			d := modelRepo(t, nil)
+			if err := os.WriteFile(filepath.Join(d, "model-Q5_K_M.gguf"), gguftest.BuildGGUF(gguftest.Clean()), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return d
+		},
+		"gguf templates and license": func(t *testing.T) string {
+			kvs := gguftest.WithMeta("tokenizer.chat_template", gguftest.Str("tokenizer.chat_template", "{% for m in messages %}{{ m['content'] }}{% endfor %}"))
+			kvs = append(kvs, gguftest.WithMeta("general.license", gguftest.Str("general.license", "apache-2.0"))...)
+			d := modelRepo(t, nil)
+			if err := os.WriteFile(filepath.Join(d, "model-Q5_K_M.gguf"), gguftest.BuildGGUF(kvs), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return d
+		},
+		"pickle disguised as text": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{"notes.txt": string(posixSystemPickle)})
+		},
+		"torch zip": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{"pytorch_model.bin": torchSave(t, cpythonStateDict, "little")})
+		},
+		"numpy array": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{"embeddings.npy": npyBytes(4, "")})
+		},
+		"openvino pair": func(t *testing.T) string { return irRepo(t, openvinotest.Clean(), nil) },
+		"openvino pickle bin": func(t *testing.T) string {
+			m := openvinotest.Clean()
+			gadget := "\x80\x02cposix\nsystem\nX\x15\x00\x00\x00echo socair-benchmark\x85R."
+			m.Bin = []byte(gadget)
+			return irRepo(t, m, nil)
+		},
+		"onnx external": func(t *testing.T) string {
+			return onnxRepo(t, withExternal("onnx_data"), map[string]string{"onnx/onnx_data": string(make([]byte, 16))})
+		},
+		"onnx clean": func(t *testing.T) string { return onnxRepo(t, onnxtest.Clean(), nil) },
+		"nested files": func(t *testing.T) string {
+			return modelRepo(t, map[string]string{
+				"sub/extra.bin":     string(posixSystemPickle),
+				"configs/ssrf.json": `{"url":"http://169.254.169.254/latest/meta-data"}`,
+				"SHA256SUMS":        strings.Repeat("0", 64) + "  ./model.safetensors\n",
+				"unrelated.zip":     "PK\x03\x04not zip",
+			})
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			scanParity(t, mk(t), nil)
+		})
+	}
+}
+
+func TestDirectoryScanStreamingMatchesFullWithOMSSignature(t *testing.T) {
+	for _, c := range []struct{ dir, keys string }{{"key256", "p256.pub"}, {"shards", "p256.pub"}} {
+		t.Run(c.dir, func(t *testing.T) {
+			publisherEnv(t, c.keys, "")
+			dir := vectorCopy(t, c.dir)
+			start := parityStart()
+			refs := &references{}
+			got, err := scanDir(dir, start, refs, Inputs{noEnv: true}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := scanDirFull(dir, start, refs, Inputs{noEnv: true}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, _ := json.Marshal(got)
+			w, _ := json.Marshal(want)
+			if !bytes.Equal(g, w) {
+				t.Fatalf("OMS %s: streaming report differs from full", c.dir)
+			}
+		})
+	}
+}
+
+func TestDirectoryStreamFallbackStrategies(t *testing.T) {
+	plan := func(paths ...string) *modeldir.Plan {
+		var p modeldir.Plan
+		for _, rel := range paths {
+			p.Files = append(p.Files, modeldir.File{Path: rel, Role: modeldir.Classify(rel, false), Size: 1})
+		}
+		return &p
+	}
+	if got := dirNeedsFullSnapshot(plan("model.safetensors"), &references{}, nil); got != "" {
+		t.Fatalf("plain safetensors should stream, got fallback %q", got)
+	}
+	if got := dirNeedsFullSnapshot(plan("model.safetensors"), &references{}, &tier2.Config{}); got == "" {
+		t.Fatal("Tier 2 must fall back to the full snapshot")
+	}
+	if got := dirNeedsFullSnapshot(plan("model.onnx"), &references{}, nil); got == "" {
+		t.Fatal("ONNX must fall back to the full snapshot")
+	}
+	ref := &references{tensorRef: &tensorReference{modelPath: "/tmp/ref.safetensors"}}
+	if got := dirNeedsFullSnapshot(plan("model.safetensors"), ref, nil); got == "" {
+		t.Fatal("a tensor reference model path must fall back")
+	}
+	ref = &references{tensorRef: &tensorReference{manifest: &tensors.Manifest{}}}
+	if got := dirNeedsFullSnapshot(plan("model.safetensors"), ref, nil); got != "" {
+		t.Fatal("a tensor reference manifest should stream")
+	}
+	ref = &references{lineageFPs: []*tensors.LineageFingerprint{{}}}
+	if got := dirNeedsFullSnapshot(plan("model.safetensors"), ref, nil); got == "" {
+		t.Fatal("feed lineage fingerprints must fall back")
+	}
+}
+
+func scratchPeak(t *testing.T, root string) int64 {
+	t.Helper()
+	var total int64
+	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			total += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+func TestDirectoryStreamPeakScratch(t *testing.T) {
+	dir := t.TempDir()
+	shards := []string{"model-00001.safetensors", "model-00002.safetensors", "model-00003.safetensors"}
+	var shardTotal, maxShard int64
+	for _, name := range shards {
+		body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+			{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		shardTotal += int64(len(body))
+		if int64(len(body)) > maxShard {
+			maxShard = int64(len(body))
+		}
+	}
+	cfg := []byte(`{"model_type":"llama"}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	t.Setenv("SOCAIR_SCAN_TMP", scratch)
+	retained := int64(len(cfg))
+	var peak int64
+	calls := 0
+	afterShardCopy = func(string) {
+		calls++
+		if got := scratchPeak(t, scratch); got > peak {
+			peak = got
+		}
+	}
+	t.Cleanup(func() { afterShardCopy = nil })
+	d, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Artifact.SHA256 == "" || calls != len(shards) {
+		t.Fatalf("subject %q, shard copies %d, want %d", d.Artifact.SHA256, calls, len(shards))
+	}
+	if peak > retained+maxShard {
+		t.Fatalf("peak scratch %d bytes, want at most retained+max shard %d (whole directory %d)", peak, retained+maxShard, retained+shardTotal)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("scratch left behind: %v", left)
+	}
+}
+
+func TestDirectoryStreamRefusesShortVolumeAtPeak(t *testing.T) {
+	dir := t.TempDir()
+	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+	for _, name := range []string{"model.safetensors", "model-2.safetensors"} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := []byte(`{"model_type":"llama"}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	peak := int64(len(body) + len(cfg))
+	total := int64(len(body)*2 + len(cfg))
+	if peak >= total {
+		t.Fatalf("test fixture peak %d must be less than total %d", peak, total)
+	}
+	scratch := t.TempDir()
+	t.Setenv("SOCAIR_SCAN_TMP", scratch)
+	prev := diskfree.Available
+	t.Cleanup(func() { diskfree.Available = prev })
+
+	// Refused when the volume cannot hold retained + largest shard.
+	diskfree.Available = func(string) (uint64, bool) { return uint64(peak - 1), true }
+	_, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+	var short *diskfree.ShortError
+	if !errors.As(err, &short) || !strings.Contains(err.Error(), "SOCAIR_SCAN_TMP") {
+		t.Fatalf("err = %v, want a refusal naming SOCAIR_SCAN_TMP", err)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("a refused scan left scratch: %v", left)
+	}
+
+	// Accepted when the volume holds the peak but not the whole directory.
+	diskfree.Available = func(string) (uint64, bool) { return uint64(peak), true }
+	if _, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil); err != nil {
+		t.Fatalf("a volume that holds the peak must scan: %v", err)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("scratch left behind: %v", left)
+	}
+}
+
+func TestDirectoryShardMutationAfterSnapshot(t *testing.T) {
+	dir := modelRepo(t, nil)
+	before, _, err := modeldir.Hash(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterShardCopy = func(rel string) {
+		if rel == "model.safetensors" {
+			_ = os.WriteFile(filepath.Join(dir, rel), safetensorstest.OutOfRangeOffsets(), 0o644)
+		}
+	}
+	t.Cleanup(func() { afterShardCopy = nil })
+	d, err := Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Artifact.SHA256 != before {
+		t.Fatalf("subject %s, want pre-mutation digest %s", d.Artifact.SHA256, before)
+	}
+	if r := row(d, "Format and structure"); r.Status != report.StatusPass {
+		t.Fatalf("structure %s (%s), want PASS from the private copy", r.Status, r.Notes)
+	}
+}
+
+func TestDirectoryStreamTensorReferenceManifest(t *testing.T) {
+	for _, k := range []string{"SOCAIR_FEED", "SOCAIR_DENYLIST", "SOCAIR_TEMPLATE_REFERENCE", "SOCAIR_TOKENIZER_REFERENCE",
+		"SOCAIR_LICENSE_POLICY", "SOCAIR_INTAKE_POLICY", "SOCAIR_PROVENANCE", "SOCAIR_TENSOR_REFERENCE"} {
+		t.Setenv(k, "")
+	}
+	dir := modelRepo(t, nil)
+	ref := filepath.Join(t.TempDir(), "ref.safetensors")
+	body := safetensorstest.Clean()
+	if err := os.WriteFile(ref, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := tensors.File(ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(m)
+	manifest := filepath.Join(t.TempDir(), "reviewed.tensors.json")
+	if err := os.WriteFile(manifest, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOCAIR_TENSOR_REFERENCE", manifest)
+	start := parityStart()
+	refs, err := loadReferences(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := scanDir(dir, start, refs, Inputs{noEnv: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := row(got, report.TensorReferenceCheck); r.Status != report.StatusPass {
+		t.Fatalf("tensor reference %s: %s", r.Status, r.Notes)
+	}
+	want, err := scanDirFull(dir, start, refs, Inputs{noEnv: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := json.Marshal(got)
+	w, _ := json.Marshal(want)
+	if !bytes.Equal(g, w) {
+		t.Fatalf("tensor reference manifest: streaming report differs from full")
+	}
+}
+
+func TestDirectoryStreamCopyErrorCleansScratch(t *testing.T) {
+	dir := t.TempDir()
+	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+	if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "bad.safetensors")
+	if err := os.WriteFile(bad, body, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o644) })
+	scratch := t.TempDir()
+	t.Setenv("SOCAIR_SCAN_TMP", scratch)
+	_, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+	if err == nil {
+		t.Skip("running as a user that can read a 000 file")
+	}
+	if !strings.Contains(err.Error(), "bad.safetensors") {
+		t.Fatalf("err = %v, want it naming bad.safetensors", err)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("scratch left behind after error: %v", left)
+	}
+}
+
+func TestDirectoryStreamOpenVINOPairAndOpenVINOKey(t *testing.T) {
+	m := openvinotest.Clean()
+	dir := irRepo(t, m, nil)
+	scanParity(t, dir, nil)
+	// Removing the .bin pairing must not stream validation wrongly: a .bin
+	// with no .xml sibling is a normal weight file.
+	dir2 := modelRepo(t, map[string]string{"openvino/model.bin": string(openvinotest.Floats(4))})
+	scanParity(t, dir2, nil)
+}
+
+func TestDirectoryStreamOMSSignatureDecisions(t *testing.T) {
+	// Covered end to end by TestOMSSignedDirectoryVerifies; this test pins
+	// that both methods produce the same report as the full-snapshot oracle.
+	for _, c := range []struct{ dir, keys string }{{"key256", "p256.pub"}, {"shards", "p256.pub"}} {
+		t.Run(c.dir, func(t *testing.T) {
+			publisherEnv(t, c.keys, "")
+			scanParity(t, vectorCopy(t, c.dir), nil)
+		})
+	}
+}
+
+func TestDirectoryScanStreamingMatchesFullWithPolicies(t *testing.T) {
+	for _, k := range []string{"SOCAIR_FEED", "SOCAIR_DENYLIST", "SOCAIR_TEMPLATE_REFERENCE", "SOCAIR_TOKENIZER_REFERENCE",
+		"SOCAIR_LICENSE_POLICY", "SOCAIR_INTAKE_POLICY", "SOCAIR_PROVENANCE", "SOCAIR_TENSOR_REFERENCE"} {
+		t.Setenv(k, "")
+	}
+	intakePolicy(t, `"allowed_formats": ["safetensors"]`)
+	dir := modelRepo(t, map[string]string{"training_args.bin": string(cleanPickle)})
+	refs, err := loadReferences(parityStart())
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanParity(t, dir, refs)
+}

@@ -460,6 +460,121 @@ func capped(items []string, max int) string {
 // named. An entry that cannot be read is named, never skipped. Scripts and
 // config files are counted, not failed. A root that is missing, unreadable,
 // or not a directory is an error.
+// RepoEntry is what the listing rules read of one file: its slash path
+// relative to the directory, its first 4 KiB, an error reading them, the
+// TorchServe .mar answer when a zip's name or head says it may be one, and
+// the SSRF findings when the file is a config those rules scan. A caller that
+// holds a file only briefly captures its entry while the file is at hand.
+type RepoEntry struct {
+	Path   string
+	Head   []byte
+	Err    error
+	MAR    *MARCheck
+	Config []checks.Finding
+}
+
+// MARCheck is the listing's TorchServe .mar answer for one zip file.
+type MARCheck struct {
+	IsMAR    bool
+	Handlers []string
+}
+
+// ListFile reads path as scanRepo reads one file, rel its slash path in the
+// directory: its first 4 KiB, and the whole-file checks only a .mar zip or
+// an SSRF config needs.
+func ListFile(path, rel string) RepoEntry {
+	e := RepoEntry{Path: rel}
+	head, err := readHead(path)
+	if err != nil {
+		e.Err = err
+		return e
+	}
+	e.Head = head
+	if isLlamafile(rel, head) || executableIn(head) != "" {
+		return e
+	}
+	if kind := archiveIn(head); kind != "" {
+		if kind == "zip" && (strings.EqualFold(filepath.Ext(rel), ".mar") || strings.Contains(string(head), "MAR-INF/")) {
+			isMAR, handlers := torchServeMAR(path)
+			e.MAR = &MARCheck{IsMAR: isMAR, Handlers: handlers}
+		}
+		return e
+	}
+	if isConfigForSSRF(rel) {
+		e.Config = scanConfigForSSRF(path, rel)
+	}
+	return e
+}
+
+// InspectRepoEntries grades a directory listing from per-file entries in the
+// order filepath.WalkDir would visit them. root is named only in the
+// empty-listing note, as InspectRepo names it.
+func InspectRepoEntries(root string, entries []RepoEntry, read map[string]checks.ArchiveRead) checks.Result {
+	r := checks.Result{
+		Name:     "File inventory and payloads",
+		LooksFor: "Hidden files, embedded payloads, unexpected executables",
+	}
+	return gradeEntries(root, entries, nil, read).grade(r, "")
+}
+
+func gradeEntries(root string, entries []RepoEntry, walkUnread []string, read map[string]checks.ArchiveRead) repoListing {
+	l := repoListing{root: root, unread: append([]string(nil), walkUnread...)}
+	for _, e := range entries {
+		rel := e.Path
+		if e.Err != nil {
+			l.unread = append(l.unread, rel+": "+reason(e.Err))
+			continue
+		}
+		head := e.Head
+		l.files++
+		if isLlamafile(rel, head) {
+			l.archives = append(l.archives, fmt.Sprintf("%s (llamafile: code and weights, not weights alone)", rel))
+			continue
+		}
+		if kind := executableIn(head); kind != "" {
+			l.findings = append(l.findings, checks.Finding{
+				Pattern: "repo-binary",
+				Span:    rel,
+				Detail:  fmt.Sprintf("repo file %q is a native executable (%s)", rel, kind),
+			})
+			continue
+		}
+		if kind := archiveIn(head); kind != "" {
+			if kind == "zip" && (strings.EqualFold(filepath.Ext(rel), ".mar") || strings.Contains(string(head), "MAR-INF/")) &&
+				e.MAR != nil && e.MAR.IsMAR {
+				if len(e.MAR.Handlers) > 0 {
+					l.leads = append(l.leads, checks.Finding{
+						Pattern: "torchserve-mar-handler",
+						Span:    fmt.Sprintf("%s (%s)", rel, strings.Join(e.MAR.Handlers, ", ")),
+						Detail:  "TorchServe .mar archive carries Python handler code (code and weights, not weights alone)",
+					})
+				}
+				l.archives = append(l.archives, fmt.Sprintf("%s (TorchServe .mar: code and weights, not weights alone)", rel))
+				continue
+			}
+			a, ok := read[rel]
+			switch {
+			case !ok || kind != "zip":
+				l.archives = append(l.archives, fmt.Sprintf("%s (%s)", rel, kind))
+			case len(a.Unread) > 0:
+				l.archives = append(l.archives, fmt.Sprintf("%s (%s; the %s did not read %s)", rel, kind, a.By, capped(a.Unread, 5)))
+			default:
+				l.read = append(l.read, fmt.Sprintf("%s (%s: %s)", rel, a.By, a.Read))
+			}
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(rel)) {
+		case ".py", ".sh", ".js", ".rb":
+			l.scripts++ // inventoried, not a failure: model repos ship these
+		}
+		l.leads = append(l.leads, e.Config...)
+	}
+	sort.Strings(l.archives)
+	sort.Strings(l.read)
+	sort.Strings(l.unread)
+	return l
+}
+
 func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, error) {
 	l := repoListing{root: root}
 	resolved, err := filepath.EvalSymlinks(root)
@@ -472,6 +587,8 @@ func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, err
 		return l, errors.New("not a directory")
 	}
 
+	var entries []RepoEntry
+	var walkUnread []string
 	err = filepath.WalkDir(resolved, func(path string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(resolved, path)
 		rel = filepath.ToSlash(rel)
@@ -479,71 +596,19 @@ func scanRepo(root string, read map[string]checks.ArchiveRead) (repoListing, err
 			if path == resolved {
 				return err
 			}
-			l.unread = append(l.unread, rel+": "+reason(err))
+			walkUnread = append(walkUnread, rel+": "+reason(err))
 			return nil
 		}
 		if d.IsDir() {
 			return nil
 		}
-		head, err := readHead(path)
-		if err != nil {
-			l.unread = append(l.unread, rel+": "+reason(err))
-			return nil
-		}
-		l.files++
-		if isLlamafile(rel, head) {
-			l.archives = append(l.archives, fmt.Sprintf("%s (llamafile: code and weights, not weights alone)", rel))
-			return nil
-		}
-		if kind := executableIn(head); kind != "" {
-			l.findings = append(l.findings, checks.Finding{
-				Pattern: "repo-binary",
-				Span:    rel,
-				Detail:  fmt.Sprintf("repo file %q is a native executable (%s)", rel, kind),
-			})
-			return nil
-		}
-		if kind := archiveIn(head); kind != "" {
-			if kind == "zip" && (strings.EqualFold(filepath.Ext(rel), ".mar") || strings.Contains(string(head), "MAR-INF/")) {
-				if isMAR, handlers := torchServeMAR(path); isMAR {
-					if len(handlers) > 0 {
-						l.leads = append(l.leads, checks.Finding{
-							Pattern: "torchserve-mar-handler",
-							Span:    fmt.Sprintf("%s (%s)", rel, strings.Join(handlers, ", ")),
-							Detail:  "TorchServe .mar archive carries Python handler code (code and weights, not weights alone)",
-						})
-					}
-					l.archives = append(l.archives, fmt.Sprintf("%s (TorchServe .mar: code and weights, not weights alone)", rel))
-					return nil
-				}
-			}
-			a, ok := read[filepath.ToSlash(rel)]
-			switch {
-			case !ok || kind != "zip":
-				l.archives = append(l.archives, fmt.Sprintf("%s (%s)", rel, kind))
-			case len(a.Unread) > 0:
-				l.archives = append(l.archives, fmt.Sprintf("%s (%s; the %s did not read %s)", rel, kind, a.By, capped(a.Unread, 5)))
-			default:
-				l.read = append(l.read, fmt.Sprintf("%s (%s: %s)", rel, a.By, a.Read))
-			}
-			return nil
-		}
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".py", ".sh", ".js", ".rb":
-			l.scripts++ // inventoried, not a failure: model repos ship these
-		}
-		if isConfigForSSRF(rel) {
-			l.leads = append(l.leads, scanConfigForSSRF(path, rel)...)
-		}
+		entries = append(entries, ListFile(path, rel))
 		return nil
 	})
 	if err != nil {
 		return l, err
 	}
-	sort.Strings(l.archives)
-	sort.Strings(l.read)
-	sort.Strings(l.unread)
-	return l, nil
+	return gradeEntries(root, entries, walkUnread, read), nil
 }
 
 // readHead reads the first 4 KiB of a regular file, following a symlink. A

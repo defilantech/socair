@@ -32,6 +32,24 @@ const maxIndex = 64 << 20
 // index that does not parse. Safetensors files the index does not name are
 // noted, not judged: they are separate weights, validated on their own.
 func ValidateIndex(root, indexRel string) checks.Result {
+	return validateIndex(root, indexRel, func(shardRel string) ([]string, error) {
+		m, err := safetensors.ReadHeader(filepath.Join(root, filepath.FromSlash(shardRel)))
+		if err != nil {
+			return nil, err
+		}
+		return append([]string(nil), m.Tensors...), nil
+	})
+}
+
+// ValidateIndexWith is ValidateIndex with shard called for each shard's path
+// relative to root instead of reading its safetensors header from root. A
+// disk-bounded directory scan holds each shard only while it is copied and
+// supplies its captured header names, or reads root for a retained file.
+func ValidateIndexWith(root, indexRel string, shard func(shardRel string) ([]string, error)) checks.Result {
+	return validateIndex(root, indexRel, shard)
+}
+
+func validateIndex(root, indexRel string, shardFunc func(shardRel string) ([]string, error)) checks.Result {
 	r := checks.Result{Name: "Format and structure", LooksFor: "Malformed container structure, unexpected tensors"}
 	p := filepath.Join(root, filepath.FromSlash(indexRel))
 	fi, err := os.Stat(p)
@@ -80,7 +98,8 @@ func ValidateIndex(root, indexRel string) checks.Result {
 	tensors := 0
 	for _, shard := range shards {
 		want := byShard[shard]
-		m, err := safetensors.ReadHeader(filepath.Join(root, filepath.FromSlash(path.Join(dir, shard))))
+		have := map[string]bool{}
+		names, err := shardFunc(path.Join(dir, shard))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				missing = append(missing, shard)
@@ -91,8 +110,7 @@ func ValidateIndex(root, indexRel string) checks.Result {
 			}
 			continue
 		}
-		have := map[string]bool{}
-		for _, t := range m.Tensors {
+		for _, t := range names {
 			have[t] = true
 			tensors++
 			if !want[t] {

@@ -38,8 +38,10 @@ persistence:
   annotations: {}
 
 # Where a scan snapshots the artifact before checking it (SOCAIR_SCAN_TMP). A
-# scan needs free space here for the artifact it scans, and two scans can run
-# at once.
+# single-file scan needs room for the file; a directory scan holds the
+# non-weight files and one weight file at a time, so it needs room for those
+# and the largest weight file (the whole directory for the fallback classes in
+# docs/dev.md). Two scans can run at once.
 scratch:
   # An emptyDir on the node by default. sizeLimit caps it; past it the kubelet
   # evicts the pod. Leave empty for no cap.

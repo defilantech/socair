@@ -128,3 +128,29 @@ func TestDirFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestDirFilesFromMatchesDirFiles(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "model.safetensors", safetensorstest.Clean())
+	write(t, dir, "notes.txt", cleanPickle)
+	write(t, dir, "config.json", []byte(`{"model_type":"llama"}`))
+	plan, err := modeldir.PlanDir(dir)
+	files := plan
+	if err != nil {
+		t.Fatal(err)
+	}
+	oracle := DirFiles(dir, files.Files)
+	ids := map[string]File{}
+	for _, f := range files.Files {
+		ids[f.Path] = Identify(filepath.Join(dir, filepath.FromSlash(f.Path)))
+	}
+	got := DirFilesFrom(files.Files, ids)
+	if len(got) != len(oracle) {
+		t.Fatalf("DirFilesFrom returned %d files, want %d", len(got), len(oracle))
+	}
+	for i := range got {
+		if got[i] != oracle[i] {
+			t.Fatalf("entry %d: %+v, want %+v", i, got[i], oracle[i])
+		}
+	}
+}

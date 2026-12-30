@@ -309,6 +309,28 @@ var dirSignatureNames = []string{"model.sig", "result.sigstore"}
 // signature is named, not judged. A root signature file that is not the one
 // verified is never compared as a model file, and is named as not covered.
 func dirSignature(dir, root string, files []modeldir.File, now time.Time) (*provenance.Signature, error) {
+	dec, err := dirSignatureDecisionAt(dir, root, files, now)
+	if err != nil || dec == nil {
+		return nil, err
+	}
+	return dec.finish(root, files), nil
+}
+
+// dirSignatureDecision is a directory signature decision that has not yet
+// compared the signed manifest with the files: verification runs once, so a
+// keyless or certificate answer cannot differ between the decision (which
+// streaming uses to choose whether it needs the files' bytes) and the
+// comparison.
+type dirSignatureDecision struct {
+	sig         *provenance.Signature // set when no file comparison runs
+	o           oms.Outcome
+	sigRel      string
+	atRoot      []string
+	manifest    *oms.Manifest
+	notCompared []string
+}
+
+func dirSignatureDecisionAt(dir, root string, files []modeldir.File, now time.Time) (*dirSignatureDecision, error) {
 	var atRoot []string
 	for _, n := range dirSignatureNames {
 		if _, ok := find(files, n); ok {
@@ -341,9 +363,9 @@ func dirSignature(dir, root string, files []modeldir.File, now time.Time) (*prov
 		case 1:
 			p, sigRel = filepath.Join(root, found[0]), found[0]
 		default:
-			return &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
+			return &dirSignatureDecision{sig: &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
 				Detail: "two OMS signatures at the directory's root, " + strings.Join(found, " and ") +
-					", and Socair does not choose between them; name the one to verify with SOCAIR_OMS_SIGNATURE"}, nil
+					", and Socair does not choose between them; name the one to verify with SOCAIR_OMS_SIGNATURE"}}, nil
 		}
 	}
 	raw, err := readBundle(p)
@@ -359,30 +381,38 @@ func dirSignature(dir, root string, files []modeldir.File, now time.Time) (*prov
 		return nil, nil
 	}
 	if o.State != oms.Verified {
-		return signatureOf(o, nil, nil, nil), nil
+		return &dirSignatureDecision{sig: signatureOf(o, nil, nil, nil)}, nil
 	}
-	cmp := oms.Compare{Signature: sigRel}
-	for _, n := range atRoot {
-		if n != sigRel {
-			cmp.Exclude = append(cmp.Exclude, oms.Exclusion{Path: n, Why: "a signature file, not the one verified"})
-		}
-	}
+	dec := &dirSignatureDecision{o: o, sigRel: sigRel, atRoot: atRoot}
 	// The walk does not read download-tool metadata, such as the
 	// .cache/huggingface/ that `hf download --local-dir` writes into the
 	// directory, so the snapshot holds no bytes for a signed file there: it
 	// is left out of the comparison and named, not reported missing. It is
 	// not among the attested files whether it is on disk or not. Every other
 	// signed file is compared.
-	m, unread := o.Manifest.Without(func(p string) bool {
+	dec.manifest, dec.notCompared = o.Manifest.Without(func(p string) bool {
 		_, _, ok := modeldir.DownloadMetadata(p)
 		return ok
 	})
-	diffs, ignored, cerr := oms.CheckFiles(m, root, files, cmp)
-	s := signatureOf(o, diffs, ignored, cerr)
-	if s.State == provenance.SignatureVerified {
-		s.NotCompared = notCompared(unread)
+	return dec, nil
+}
+
+func (d *dirSignatureDecision) finish(root string, files []modeldir.File) *provenance.Signature {
+	if d.sig != nil {
+		return d.sig
 	}
-	return s, nil
+	cmp := oms.Compare{Signature: d.sigRel}
+	for _, n := range d.atRoot {
+		if n != d.sigRel {
+			cmp.Exclude = append(cmp.Exclude, oms.Exclusion{Path: n, Why: "a signature file, not the one verified"})
+		}
+	}
+	diffs, ignored, cerr := oms.CheckFiles(d.manifest, root, files, cmp)
+	s := signatureOf(d.o, diffs, ignored, cerr)
+	if s.State == provenance.SignatureVerified {
+		s.NotCompared = notCompared(d.notCompared)
+	}
+	return s
 }
 
 // notCompared groups signed paths the scan does not read by the directory it
