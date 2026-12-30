@@ -219,6 +219,17 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 	})
 }
 
+func TestTekkenMultiChildGroupIsRepeatable(t *testing.T) {
+	for _, pattern := range []string{"(?:(?=a)(?=b))*", "(?:a(?=b))*"} {
+		c := newTekkenCase()
+		c.cfg.Pattern = pattern
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
+		if r.Status != checks.Pass {
+			t.Fatalf("%q: status %s findings %v (%s), want PASS", pattern, r.Status, r.Findings, r.Notes)
+		}
+	}
+}
+
 func TestTekkenNestedEmptyConstructsNotTested(t *testing.T) {
 	for _, pattern := range []string{"(?:(?i)(?i))*", "(?:(?i)(?=a))*"} {
 		c := newTekkenCase()

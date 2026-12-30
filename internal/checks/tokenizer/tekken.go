@@ -534,10 +534,13 @@ func tekkenPatternValid(pattern string) bool {
 				case f.nonRepeatable:
 					nr = true
 				case f.noncapturing:
-					if f.nonEmpty == 0 {
+					switch {
+					case f.nonEmpty == 0:
 						empty, nr = true, true
-					} else {
+					case f.nonEmpty == 1:
 						nr = f.anyNR
+					default:
+						nr = false
 					}
 				}
 				comp = nr || empty
