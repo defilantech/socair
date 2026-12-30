@@ -285,7 +285,7 @@ func TestRepromotionRestoresTheArtifact(t *testing.T) {
 // overwritten by the report in its clean entry.
 func TestReservedArtifactNameIsRefused(t *testing.T) {
 	artifact, d := authorizedArtifact(t)
-	for _, name := range []string{"attestation.json", "attestation.dsse.json", RecheckFile, ProvenanceFile} {
+	for _, name := range []string{"attestation.json", "attestation.dsse.json", RecheckFile, ProvenanceFile, "PROVENANCE.JSON", "Provenance.json"} {
 		renamed := filepath.Join(t.TempDir(), name)
 		b, _ := os.ReadFile(artifact)
 		if err := os.WriteFile(renamed, b, 0o600); err != nil {
@@ -296,6 +296,39 @@ func TestReservedArtifactNameIsRefused(t *testing.T) {
 		if _, err := Promote(s, renamed, writeReport(t, d)); !errors.Is(err, ErrRefused) {
 			t.Fatalf("artifact named %s must be refused, got %v", name, err)
 		}
+	}
+}
+
+// TestMixedCaseMetadataNameIsRefused: a mixed-case artifact name that collides
+// with clean metadata on a case-insensitive filesystem is refused and leaves the
+// existing metadata unchanged.
+func TestMixedCaseMetadataNameIsRefused(t *testing.T) {
+	artifact, d := authorizedArtifact(t)
+	s := trustedStore(t)
+	id := d.Artifact.SHA256
+	clean := s.CleanPath(id)
+	if err := os.MkdirAll(clean, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"artifact_sha256":"` + id + `","repo_url":"https://huggingface.co/example/model","commit_sha":"` + hubCommit + `"}`)
+	if err := os.WriteFile(filepath.Join(clean, ProvenanceFile), original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"PROVENANCE.JSON", "Provenance.json"} {
+		renamed := filepath.Join(t.TempDir(), name)
+		b, _ := os.ReadFile(artifact)
+		if err := os.WriteFile(renamed, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		doc := *d
+		doc.Artifact.FileName = name
+		if _, err := Promote(s, renamed, writeReport(t, &doc)); !errors.Is(err, ErrRefused) {
+			t.Fatalf("artifact named %s must be refused, got %v", name, err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(clean, ProvenanceFile))
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("existing clean provenance changed: %q %v", got, err)
 	}
 }
 

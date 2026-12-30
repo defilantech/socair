@@ -34,7 +34,7 @@ const (
 // storeMetadata reports whether name is a file the store writes into an entry
 // beside the artifact; an artifact may not take the name.
 func storeMetadata(name string) bool {
-	switch name {
+	switch strings.ToLower(name) {
 	case attestationDoc, attestationEnvelope, RecheckFile, ProvenanceFile:
 		return true
 	}
