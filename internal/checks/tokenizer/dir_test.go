@@ -68,6 +68,21 @@ func TestInspectDirValidatesSiblingConfigs(t *testing.T) {
 	if r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": sp, "special_tokens_map.json": []byte(`{"additional_special_tokens":5}`)}); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
 		t.Errorf("tokenizer.model with wrong-typed additional_special_tokens: status %s (%s), want NOT_TESTED", r.Status, r.Notes)
 	}
+	for _, tc := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"tekken null tokenizer_config", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`null`)}},
+		{"tokenizer.model null config", map[string][]byte{"tokenizer.model": sp, "config.json": []byte(`null`)}},
+		{"tekken decoder non-object entry", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":"not-an-object"}}`)}},
+		{"tekken decoder non-string content", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":{"content":5,"special":true}}}`)}},
+		{"tokenizer.model decoder non-bool special", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":{"content":"<unk>","special":"yes"}}}`)}},
+		{"tokenizer.model decoder array entry", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":[]}}`)}},
+	} {
+		if r := inspectDirBytes(t, tc.files); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
+			t.Errorf("%s: status %s findings %v (%s), want NOT_TESTED naming the unverified config", tc.name, r.Status, r.Findings, r.Notes)
+		}
+	}
 	if r := inspectDirBytes(t, map[string][]byte{
 		"tekken.json":           tk,
 		"config.json":           []byte(`{"bos_token_id":0,"eos_token_id":1}`),

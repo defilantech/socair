@@ -451,9 +451,30 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 				}
 				sort.Strings(ids)
 				for _, k := range ids {
-					entry, _ := dec[k].(map[string]any)
-					content, _ := entry["content"].(string)
-					isSpecial, _ := entry["special"].(bool)
+					var content string
+					var isSpecial bool
+					if mode.failClosed {
+						entry, ok := dec[k].(map[string]any)
+						if !ok {
+							markUnverified(fmt.Sprintf("%s added_tokens_decoder %s is not an object", name, k))
+							continue
+						}
+						var okContent, okSpecial bool
+						content, okContent = entry["content"].(string)
+						if !okContent {
+							markUnverified(fmt.Sprintf("%s added_tokens_decoder %s content is not a string", name, k))
+							continue
+						}
+						isSpecial, okSpecial = entry["special"].(bool)
+						if !okSpecial {
+							markUnverified(fmt.Sprintf("%s added_tokens_decoder %s special is not a boolean", name, k))
+							continue
+						}
+					} else {
+						entry, _ := dec[k].(map[string]any)
+						content, _ = entry["content"].(string)
+						isSpecial, _ = entry["special"].(bool)
+					}
 					id, err := strconv.ParseInt(k, 10, 64)
 					if err != nil {
 						fail("tokenizer-config-mismatch", "added_tokens_decoder "+k, "a key that is not a token id")
@@ -867,6 +888,9 @@ func readObject(root string, files []modeldir.File, name string) (map[string]any
 	}
 	var m map[string]any
 	if pyjson.Unmarshal(b, &m) != nil {
+		return nil, false
+	}
+	if m == nil {
 		return nil, false
 	}
 	return m, true
