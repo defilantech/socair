@@ -40,6 +40,7 @@ them as it refuses a pull.
   clean/<sha256>/attestation.dsse.json  the signed attestation that let it cross
   clean/<sha256>/attestation.json     its report document, for reading
   clean/<sha256>/recheck.json         the last recheck's result (socair airlock recheck)
+  clean/<id>/provenance.json           the provenance manifest carried from staging at promote
   trusted-keys/<key id>.pub           the trust policy: keys whose signatures admit
   acceptor-keys/<key id>.pub          keys whose signed acceptances of untested rows are honoured
   feed-record.json                    the newest signed feed the store has used (feed.md, "Rollback protection")
@@ -73,7 +74,7 @@ socair airlock ingest --ollama <name:tag> [--ollama-dir <path>] [--scan]
 socair airlock trust add <key.pub> [--name <issuer>]
 socair airlock trust add --acceptor <key.pub>
 socair airlock trust add --identity --issuer <url> --subject <san> [--trusted-root <trusted_root.json>] [--allow-no-tlog]
-socair airlock promote <artifact or directory> --attestation <attestation.dsse.json>
+socair airlock promote <artifact or directory> --attestation <attestation.dsse.json> [--provenance <provenance.json>]
 socair airlock convert <checkpoint> --attestation <attestation.dsse.json> --key <operator.key>
 socair airlock recheck [--rescan]
 socair airlock feed accept <feed dir> --keys <key.pub|dir> --reason <why>
@@ -375,14 +376,15 @@ Two levels run for each model:
    scans the clean bytes again and compares its rows with the attestation's.
    The scan takes a snapshot and checks for room first, like any scan
    (`SOCAIR_SCAN_TMP`). The model is flagged when the rescan would withhold
-   it: a FAIL or LEAD row, a NOT_TESTED row that the attestation's signed
-   acceptance does not cover, or clean bytes that no longer hash to the
-   attested subject. The flag names each row that changed, with its status
-   before and after.
+   it: a FAIL row, a LEAD row that no verified, unexpired internal LEAD review
+   clears, a NOT_TESTED row that the attestation's signed acceptance does not
+   cover, or clean bytes that no longer hash to the attested subject. The flag
+   names each row that changed, with its status before and after.
 
-A rescan reads its inputs from the environment, like any scan, plus the
-staged copy's `provenance.json` when there is one (the engine counts it only
-if it names these bytes). Give a rescan the inputs the original scan had: the
+A rescan reads its inputs from the environment, like any scan, plus the clean
+entry's `provenance.json` when promote carried one, else the staged copy's
+when there is one (the engine counts it only if it names these bytes). Give a
+rescan the inputs the original scan had: the
 repository mirror, the provenance manifest, publisher keys, and the denylist.
 A row the attestation PASSed that the rescan cannot test is a new gap, and it
 flags the model, because a scan run now would be withheld on it.
@@ -568,7 +570,15 @@ Any failure is a logged refusal. A bare report is not a ticket.
 
 A repeat promotion re-copies and re-verifies the artifact, so a clean copy that
 was deleted or altered is restored. An artifact may not be named
-`attestation.json` or `attestation.dsse.json`.
+`attestation.json`, `attestation.dsse.json`, `recheck.json`, or
+`provenance.json`.
+
+`promote` carries the staged copy's `provenance.json` into
+`clean/<id>/provenance.json` when there is one, or the manifest named with
+`--provenance`, so a rescan still has it after `incoming/` is pruned. A
+manifest passed with `--provenance` is refused unless it binds the artifact's
+hash. A re-promotion overwrites the clean copy when a manifest is supplied and
+leaves it in place when none is.
 
 A private key file readable by other users is refused. Keep it off the
 airlock box if signing happens elsewhere; the store only needs the public key.

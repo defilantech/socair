@@ -285,7 +285,7 @@ func TestRepromotionRestoresTheArtifact(t *testing.T) {
 // overwritten by the report in its clean entry.
 func TestReservedArtifactNameIsRefused(t *testing.T) {
 	artifact, d := authorizedArtifact(t)
-	for _, name := range []string{"attestation.json", "attestation.dsse.json", RecheckFile} {
+	for _, name := range []string{"attestation.json", "attestation.dsse.json", RecheckFile, ProvenanceFile, "PROVENANCE.JSON", "Provenance.json"} {
 		renamed := filepath.Join(t.TempDir(), name)
 		b, _ := os.ReadFile(artifact)
 		if err := os.WriteFile(renamed, b, 0o600); err != nil {
@@ -296,6 +296,39 @@ func TestReservedArtifactNameIsRefused(t *testing.T) {
 		if _, err := Promote(s, renamed, writeReport(t, d)); !errors.Is(err, ErrRefused) {
 			t.Fatalf("artifact named %s must be refused, got %v", name, err)
 		}
+	}
+}
+
+// TestMixedCaseMetadataNameIsRefused: a mixed-case artifact name that collides
+// with clean metadata on a case-insensitive filesystem is refused and leaves the
+// existing metadata unchanged.
+func TestMixedCaseMetadataNameIsRefused(t *testing.T) {
+	artifact, d := authorizedArtifact(t)
+	s := trustedStore(t)
+	id := d.Artifact.SHA256
+	clean := s.CleanPath(id)
+	if err := os.MkdirAll(clean, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"artifact_sha256":"` + id + `","repo_url":"https://huggingface.co/example/model","commit_sha":"` + hubCommit + `"}`)
+	if err := os.WriteFile(filepath.Join(clean, ProvenanceFile), original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"PROVENANCE.JSON", "Provenance.json"} {
+		renamed := filepath.Join(t.TempDir(), name)
+		b, _ := os.ReadFile(artifact)
+		if err := os.WriteFile(renamed, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		doc := *d
+		doc.Artifact.FileName = name
+		if _, err := Promote(s, renamed, writeReport(t, &doc)); !errors.Is(err, ErrRefused) {
+			t.Fatalf("artifact named %s must be refused, got %v", name, err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(clean, ProvenanceFile))
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("existing clean provenance changed: %q %v", got, err)
 	}
 }
 
@@ -484,5 +517,148 @@ func TestPromoteRefusesExpiredAcceptance(t *testing.T) {
 	ev, _ := s.Events()
 	if last := ev[len(ev)-1]; last.Action != ActionRefuse {
 		t.Errorf("the refusal must be logged, got %+v", last)
+	}
+}
+
+func TestPromoteCarriesStagedProvenance(t *testing.T) {
+	s := trustedStore(t)
+	id := stage(t, s)
+	_, d := authorizedArtifact(t)
+	if d.Artifact.SHA256 != id {
+		t.Fatalf("fixture hash %s != staged %s", d.Artifact.SHA256, id)
+	}
+	staged := filepath.Join(s.StagingPath(id), "fixture.safetensors")
+	if _, err := Promote(s, staged, writeReport(t, d)); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	want, err := os.ReadFile(filepath.Join(s.StagingPath(id), ProvenanceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.CleanPath(id), ProvenanceFile))
+	if err != nil {
+		t.Fatalf("clean provenance: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("clean provenance %q, want %q", got, want)
+	}
+}
+
+func TestPromoteIgnoresASymlinkedStagedProvenance(t *testing.T) {
+	s := trustedStore(t)
+	id := stage(t, s)
+	_, d := authorizedArtifact(t)
+	if d.Artifact.SHA256 != id {
+		t.Fatalf("fixture hash %s != staged %s", d.Artifact.SHA256, id)
+	}
+	prov := filepath.Join(s.StagingPath(id), ProvenanceFile)
+	if err := os.Remove(prov); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(target, []byte(`{"artifact_sha256":"`+id+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, prov); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(s.StagingPath(id), "fixture.safetensors")
+	if _, err := Promote(s, staged, writeReport(t, d)); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(s.CleanPath(id), ProvenanceFile)); !os.IsNotExist(err) {
+		t.Fatalf("a symlinked staged provenance must not be copied: %v", err)
+	}
+}
+
+func TestPromoteProvenanceFlagCopiesAndRefusesUnbound(t *testing.T) {
+	artifact, d := authorizedArtifact(t)
+	id := d.Artifact.SHA256
+	prov := filepath.Join(t.TempDir(), "prov.json")
+	bound := []byte(`{"artifact_sha256":"` + id + `","repo_url":"https://huggingface.co/example/model","commit_sha":"` + hubCommit + `"}`)
+	if err := os.WriteFile(prov, bound, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := trustedStore(t)
+	env := writeReport(t, d)
+	if _, err := PromoteWith(s, artifact, env, PromoteOptions{Provenance: prov}); err != nil {
+		t.Fatalf("promote with provenance: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.CleanPath(id), ProvenanceFile))
+	if err != nil || !bytes.Equal(got, bound) {
+		t.Fatalf("clean provenance %q (%v), want the supplied manifest", got, err)
+	}
+
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := os.WriteFile(other, []byte(`{"artifact_sha256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PromoteWith(s, artifact, env, PromoteOptions{Provenance: other}); !errors.Is(err, ErrRefused) ||
+		!strings.Contains(err.Error(), "provenance manifest is for artifact") {
+		t.Fatalf("an unbound manifest must refuse, got %v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	if _, err := PromoteWith(s, artifact, env, PromoteOptions{Provenance: missing}); !errors.Is(err, ErrRefused) ||
+		!strings.Contains(err.Error(), "provenance manifest") {
+		t.Fatalf("a missing manifest must refuse, got %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(s.CleanPath(id), ProvenanceFile)); !bytes.Equal(got, bound) {
+		t.Fatal("a refused promotion must not change the stored provenance")
+	}
+}
+
+func TestCleanProvenanceIsStoreMetadataNotAnArtifact(t *testing.T) {
+	s := trustedStore(t)
+	id := stage(t, s)
+	_, d := authorizedArtifact(t)
+	staged := filepath.Join(s.StagingPath(id), "fixture.safetensors")
+	if _, err := Promote(s, staged, writeReport(t, d)); err != nil {
+		t.Fatal(err)
+	}
+	clean := s.CleanPath(id)
+	if got, want := s.cleanArtifact(clean), filepath.Join(clean, "fixture.safetensors"); got != want {
+		t.Fatalf("cleanArtifact = %q, want %q", got, want)
+	}
+	a, err := s.AdmittedEntry(id, time.Now())
+	if err != nil {
+		t.Fatalf("AdmittedEntry: %v", err)
+	}
+	if len(a.Files) != 1 || a.Files[0].Path != "fixture.safetensors" {
+		t.Fatalf("admitted files = %+v, want only fixture.safetensors", a.Files)
+	}
+	if _, err := s.OpenAdmitted(a, ProvenanceFile); !errors.Is(err, ErrNotServable) {
+		t.Fatalf("provenance must not be servable as a model file, got %v", err)
+	}
+	names, err := s.Evidence(id)
+	if err != nil || !strings.Contains(strings.Join(names, ","), ProvenanceFile) {
+		t.Fatalf("clean provenance must be evidence: %v %v", names, err)
+	}
+}
+
+func TestRepromotionKeepsCleanProvenance(t *testing.T) {
+	s := trustedStore(t)
+	id := stage(t, s)
+	_, d := authorizedArtifact(t)
+	env := writeReport(t, d)
+	if _, err := Promote(s, filepath.Join(s.StagingPath(id), "fixture.safetensors"), env); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join(s.CleanPath(id), ProvenanceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(s.StagingPath(id)); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(t.TempDir(), "fixture.safetensors")
+	if err := os.WriteFile(artifact, safetensorstest.Clean(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Promote(s, artifact, env); err != nil {
+		t.Fatalf("repeat promotion: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(s.CleanPath(id), ProvenanceFile))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("repeat promotion must keep the clean provenance: %q %v", got, err)
 	}
 }

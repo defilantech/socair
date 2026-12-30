@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/defilantech/socair/internal/attest"
+	"github.com/defilantech/socair/internal/checks/provenance"
 	"github.com/defilantech/socair/internal/report"
 )
 
@@ -30,6 +31,25 @@ const (
 	attestationEnvelope = "attestation.dsse.json"
 )
 
+// storeMetadata reports whether name is a file the store writes into an entry
+// beside the artifact; an artifact may not take the name.
+func storeMetadata(name string) bool {
+	switch strings.ToLower(name) {
+	case attestationDoc, attestationEnvelope, RecheckFile, ProvenanceFile:
+		return true
+	}
+	return false
+}
+
+// PromoteOptions is what PromoteWith carries beyond the ticket.
+type PromoteOptions struct {
+	// Provenance is a provenance manifest the operator names, the same trust
+	// as SOCAIR_PROVENANCE for a scan. Empty copies the staged copy's
+	// provenance.json when it is a regular file. An explicit manifest is
+	// refused unless it binds this artifact's hash.
+	Provenance string
+}
+
 // Promote moves an artifact into the clean store, gated on a signed
 // attestation.
 //
@@ -42,6 +62,12 @@ const (
 // authorized_with_conditions one does, and the conditions travel with it. A
 // refusal is recorded and returned, never softened to a warning.
 func Promote(s *Store, artifactPath, envelopePath string) (Event, error) {
+	return PromoteWith(s, artifactPath, envelopePath, PromoteOptions{})
+}
+
+// PromoteWith is Promote with options. When a provenance manifest is copied,
+// it lands at clean/<id>/provenance.json, store metadata beside the artifact.
+func PromoteWith(s *Store, artifactPath, envelopePath string, opts PromoteOptions) (Event, error) {
 	envelope, err := os.ReadFile(envelopePath)
 	if err != nil {
 		return Event{}, fmt.Errorf("read attestation %q: %w", envelopePath, err)
@@ -87,8 +113,29 @@ func Promote(s *Store, artifactPath, envelopePath string) (Event, error) {
 	if err := validFileName(name); err != nil {
 		return refuse(err.Error())
 	}
-	if name == attestationDoc || name == attestationEnvelope || name == RecheckFile {
-		return refuse(fmt.Sprintf("artifact name %q collides with the store's attestation or recheck file; rename it", name))
+	if storeMetadata(name) {
+		return refuse(fmt.Sprintf("artifact name %q collides with a store metadata file; rename it", name))
+	}
+
+	// The provenance manifest travels into clean/ so a rescan has it after
+	// staging is pruned. An explicit manifest must bind these bytes; the
+	// staged copy is carried as written.
+	var provBytes []byte
+	if opts.Provenance != "" {
+		if _, why := provenance.Bind(provenance.Options{ManifestPath: opts.Provenance, ArtifactSHA256: sha}); why != "" {
+			return refuse(why)
+		}
+		b, err := os.ReadFile(opts.Provenance)
+		if err != nil {
+			return refuse("read provenance manifest " + filepath.Base(opts.Provenance) + ": " + err.Error())
+		}
+		provBytes = b
+	} else if p := filepath.Join(s.StagingPath(sha), ProvenanceFile); fileIsRegular(p) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return Event{}, fmt.Errorf("read staged provenance: %w", err)
+		}
+		provBytes = b
 	}
 
 	clean := s.CleanPath(sha)
@@ -143,6 +190,11 @@ func Promote(s *Store, artifactPath, envelopePath string) (Event, error) {
 	if err := s.WriteFile(filepath.Join(clean, attestationEnvelope), envelope); err != nil {
 		return Event{}, fmt.Errorf("write attestation envelope: %w", err)
 	}
+	if provBytes != nil {
+		if err := s.WriteFile(filepath.Join(clean, ProvenanceFile), provBytes); err != nil {
+			return Event{}, fmt.Errorf("write provenance manifest: %w", err)
+		}
+	}
 
 	// A promotion does not clear a recheck's flag: only a recheck that
 	// re-examines it does (see Recheck).
@@ -154,6 +206,12 @@ func Promote(s *Store, artifactPath, envelopePath string) (Event, error) {
 		return e, err
 	}
 	return e, nil
+}
+
+// fileIsRegular reports whether p is a regular file, not a symlink.
+func fileIsRegular(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // hashFile is the SHA-256 of a file's bytes on disk.

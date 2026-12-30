@@ -121,7 +121,8 @@ type RescanRecheck struct {
 	CheckSetVersion string `json:"check_set_version,omitempty"`
 	ReferenceData   string `json:"reference_data,omitempty"`
 	// PromotionState is the rescan's own state, before the attestation's
-	// signed acceptance is applied; WouldWithhold applies it.
+	// signed acceptance and internal LEAD review are applied; WouldWithhold
+	// applies them.
 	PromotionState string      `json:"promotion_state,omitempty"`
 	WouldWithhold  bool        `json:"would_withhold"`
 	Withholding    []string    `json:"withholding,omitempty"`
@@ -190,9 +191,10 @@ var (
 // attestation names another check set than this socair's, or for every model
 // with opts.Rescan: the engine's scan of the clean bytes, compared row by row
 // with the attestation. A model is flagged when a known-bad list names one of
-// its hashes, or when the rescan would withhold it: a FAIL or LEAD row, a
-// NOT_TESTED row the attestation's signed acceptance does not cover, or clean
-// bytes that no longer hash to the attested subject.
+// its hashes, or when the rescan would withhold it: a FAIL row, a LEAD row
+// that no verified, unexpired internal LEAD review clears, a NOT_TESTED row the
+// attestation's signed acceptance does not cover, or clean bytes that no longer
+// hash to the attested subject.
 //
 // A configured feed that does not verify, or has expired, stops the recheck
 // before anything is written, as it stops a scan. So does a feed older than
@@ -255,6 +257,7 @@ func (s *Store) recheckOne(id string, kb *engine.KnownBad, opts RecheckOptions, 
 	// the rescan is compared with, and a directory's signed file list is
 	// what level 1 matches.
 	var doc *report.Document
+	var assessed *Assessment
 	env, err := os.ReadFile(filepath.Join(dir, attestationEnvelope))
 	if err != nil {
 		rc.Attestation = "is missing: " + err.Error()
@@ -262,6 +265,7 @@ func (s *Store) recheckOne(id string, kb *engine.KnownBad, opts RecheckOptions, 
 		sum := sha256.Sum256(env)
 		rc.AttestationSHA256 = hex.EncodeToString(sum[:])
 		a, err := s.Assess(env, at)
+		assessed = a
 		switch {
 		case a != nil && a.SHA256 != id:
 			rc.Attestation = fmt.Sprintf("does not verify: the attestation is for %s, not this entry", a.SHA256)
@@ -286,7 +290,7 @@ func (s *Store) recheckOne(id string, kb *engine.KnownBad, opts RecheckOptions, 
 	}
 
 	rc.KnownBad = matchKnownBad(id, doc, art, kb)
-	rc.Rescan = s.rescan(id, art, doc, opts.Rescan)
+	rc.Rescan = s.rescan(id, art, doc, clearedLeads(assessed), opts.Rescan)
 	return rc
 }
 
@@ -330,7 +334,7 @@ func matchKnownBad(id string, doc *report.Document, art string, kb *engine.Known
 }
 
 // rescan is level 2: due when the check set changed, or when requested.
-func (s *Store) rescan(id, art string, doc *report.Document, force bool) RescanRecheck {
+func (s *Store) rescan(id, art string, doc *report.Document, cleared map[string]bool, force bool) RescanRecheck {
 	var r RescanRecheck
 	switch {
 	case force:
@@ -354,11 +358,14 @@ func (s *Store) rescan(id, art string, doc *report.Document, force bool) RescanR
 		return r
 	}
 	// The scan's inputs come from the environment, as for any scan, plus the
-	// provenance manifest a pull wrote beside the staged copy, when there is
-	// one; the engine counts it only if it names these bytes.
+	// provenance manifest the clean entry carries, else the staged copy's,
+	// when there is one; the engine counts it only if it names these bytes.
 	in := engine.Inputs{Feed: s.CheckFeed}
-	if p := filepath.Join(s.StagingPath(id), ProvenanceFile); fileExists(p) {
-		in.Provenance = p
+	for _, dir := range []string{s.CleanPath(id), s.StagingPath(id)} {
+		if p := filepath.Join(dir, ProvenanceFile); fileExists(p) {
+			in.Provenance = p
+			break
+		}
 	}
 	d, err := rescanWith(art, engine.ModeFull, in)
 	if err != nil {
@@ -374,15 +381,30 @@ func (s *Store) rescan(id, art string, doc *report.Document, force bool) RescanR
 		r.Withholding = []string{fmt.Sprintf("the clean copy hashes to %s, not its attested subject %s; promote it again from the staged copy to restore it", r.SHA256, id)}
 		return r
 	}
-	r.Changed, r.Withholding = compareRows(doc, d)
+	r.Changed, r.Withholding = compareRows(doc, d, cleared)
 	r.WouldWithhold = len(r.Withholding) > 0
 	return r
 }
 
+// clearedLeads returns the LEAD rows the attestation's signed internal
+// review clears at the assessment's time: only when Assess verified the
+// review against the store's reviewer keys and it has not expired.
+func clearedLeads(a *Assessment) map[string]bool {
+	if a == nil || a.LeadReview == nil || a.State != report.StateAuthorizedWithConditions {
+		return nil
+	}
+	rows := map[string]bool{}
+	for _, n := range a.Verified.Document.PromotionAuthorization.ReviewedLeads {
+		rows[n] = true
+	}
+	return rows
+}
+
 // compareRows compares a rescan's rows with the attestation's. A row
-// withholds when it is a FAIL or a LEAD, or NOT_TESTED and not among the
-// surfaces the attestation's signed acceptance covers.
-func compareRows(was, now *report.Document) (changed []RowChange, withholding []string) {
+// withholds when it is a FAIL, a LEAD the attestation's internal review did
+// not clear, or NOT_TESTED and not among the surfaces the attestation's
+// signed acceptance covers.
+func compareRows(was, now *report.Document, cleared map[string]bool) (changed []RowChange, withholding []string) {
 	before := map[string]report.Status{}
 	for _, c := range was.Checks {
 		before[c.Name] = c.Status
@@ -405,8 +427,12 @@ func compareRows(was, now *report.Document) (changed []RowChange, withholding []
 			changed = append(changed, RowChange{Name: c.Name, Was: ws, Now: string(c.Status), Evidence: c.Evidence, Notes: c.Notes})
 		}
 		switch c.Status {
-		case report.StatusFail, report.StatusLead:
+		case report.StatusFail:
 			withholding = append(withholding, fmt.Sprintf("%s is %s (was %s)", c.Name, c.Status, ws))
+		case report.StatusLead:
+			if !cleared[c.Name] {
+				withholding = append(withholding, fmt.Sprintf("%s is %s (was %s)", c.Name, c.Status, ws))
+			}
 		case report.StatusNotTested:
 			if !accepted[c.Name] {
 				withholding = append(withholding, fmt.Sprintf("%s is NOT_TESTED (was %s) and no signed acceptance covers it", c.Name, ws))
