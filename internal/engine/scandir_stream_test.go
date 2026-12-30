@@ -1584,3 +1584,66 @@ func TestDirectoryOutsideSymlinkSignaturePathRefused(t *testing.T) {
 		t.Fatalf("err = %v, want refusal of outside symlink signature path", err)
 	}
 }
+
+func TestDirectoryStreamBlockingVerifierChangedAndDeletedSignaturesRefuses(t *testing.T) {
+	keylessEnv(t, "verified")
+	script, count, started := blockingCountingVerifier(t)
+	t.Setenv("SOCAIR_SIGSTORE_VERIFIER", script)
+	scratch := t.TempDir()
+	t.Setenv("SOCAIR_SCAN_TMP", scratch)
+	dir := vectorCopy(t, "keyless")
+	if err := os.WriteFile(filepath.Join(dir, "result.sigstore"), []byte("not a bundle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+	for _, name := range []string{"model-a.safetensors", "model-b.safetensors"} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := modeldir.PlanDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peak := shortPeak(t, dir, plan)
+	prev := diskfree.Available
+	t.Cleanup(func() { diskfree.Available = prev })
+	diskfree.Available = func(string) (uint64, bool) { return uint64(peak), true }
+	sigPath := filepath.Join(dir, "model.sig")
+	info, err := os.Stat(sigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		d   *report.Document
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		d, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+		done <- result{d, err}
+	}()
+	waitForFile(t, started)
+	if err := os.WriteFile(sigPath, bytes.Repeat([]byte(" "), int(info.Size())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "result.sigstore")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		var short *diskfree.ShortError
+		if !errors.As(r.err, &short) || !strings.Contains(r.err.Error(), "SOCAIR_SCAN_TMP") {
+			t.Fatalf("err = %v, want total refusal", r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("scan did not finish")
+	}
+	if got := verifierCalls(t, count); got != 1 {
+		t.Fatalf("keyless verifier ran %d time(s), want 1", got)
+	}
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
+		t.Fatalf("scratch left behind: %v", left)
+	}
+}

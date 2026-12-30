@@ -389,20 +389,37 @@ func revalidateExternalFile(path, want string) (bool, error) {
 }
 
 func revalidatePlannedFiles(copier *modeldir.Copier, files []modeldir.File, hashes map[string]string) (bool, error) {
-	for rel, want := range hashes {
+	rels := make([]string, 0, len(hashes))
+	for rel := range hashes {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	changed := false
+	var firstErr error
+	for _, rel := range rels {
+		want := hashes[rel]
 		f, ok := find(files, rel)
 		if !ok || copier == nil {
-			return false, fmt.Errorf("signature %s is not a planned file", rel)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("signature %s is not a planned file", rel)
+			}
+			continue
 		}
 		raw, err := copier.Read(f, oms.MaxBundle)
 		if err != nil {
-			return false, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		if rawHash(raw) != want {
-			return true, nil
+			changed = true
 		}
 	}
-	return false, nil
+	if firstErr != nil {
+		return false, firstErr
+	}
+	return changed, nil
 }
 
 // signaturePreflight is the signature decision read before scratch exists,
