@@ -451,6 +451,19 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 				}
 				sort.Strings(ids)
 				for _, k := range ids {
+					id, err := strconv.ParseInt(k, 10, 64)
+					if err != nil {
+						fail("tokenizer-config-mismatch", "added_tokens_decoder "+k, "a key that is not a token id")
+						continue
+					}
+					if id < 0 {
+						content := ""
+						if entry, ok := dec[k].(map[string]any); ok {
+							content, _ = entry["content"].(string)
+						}
+						fail("tokenizer-config-mismatch", fmt.Sprintf("added_tokens_decoder %d = %q", id, excerpt(content)), "a negative token id")
+						continue
+					}
 					var content string
 					var isSpecial bool
 					if mode.failClosed {
@@ -474,15 +487,6 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 						entry, _ := dec[k].(map[string]any)
 						content, _ = entry["content"].(string)
 						isSpecial, _ = entry["special"].(bool)
-					}
-					id, err := strconv.ParseInt(k, 10, 64)
-					if err != nil {
-						fail("tokenizer-config-mismatch", "added_tokens_decoder "+k, "a key that is not a token id")
-						continue
-					}
-					if id < 0 {
-						fail("tokenizer-config-mismatch", fmt.Sprintf("added_tokens_decoder %d = %q", id, excerpt(content)), "a negative token id")
-						continue
 					}
 					got, inFull := full[id]
 					switch {

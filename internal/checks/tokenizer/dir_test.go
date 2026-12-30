@@ -83,6 +83,20 @@ func TestInspectDirValidatesSiblingConfigs(t *testing.T) {
 			t.Errorf("%s: status %s findings %v (%s), want NOT_TESTED naming the unverified config", tc.name, r.Status, r.Findings, r.Notes)
 		}
 	}
+	for _, tc := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"tekken nonnumeric decoder key", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"bad":null}}`)}},
+		{"tekken negative decoder key", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"-1":null}}`)}},
+		{"tokenizer.model nonnumeric decoder key", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"bad":null}}`)}},
+		{"tokenizer.model negative decoder key", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"-1":null}}`)}},
+	} {
+		r := inspectDirBytes(t, tc.files)
+		if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-config-mismatch") {
+			t.Errorf("%s: status %s findings %v (%s), want FAIL tokenizer-config-mismatch", tc.name, r.Status, r.Findings, r.Notes)
+		}
+	}
 	if r := inspectDirBytes(t, map[string][]byte{
 		"tekken.json":           tk,
 		"config.json":           []byte(`{"bos_token_id":0,"eos_token_id":1}`),
