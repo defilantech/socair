@@ -191,9 +191,10 @@ var (
 // attestation names another check set than this socair's, or for every model
 // with opts.Rescan: the engine's scan of the clean bytes, compared row by row
 // with the attestation. A model is flagged when a known-bad list names one of
-// its hashes, or when the rescan would withhold it: a FAIL or LEAD row, a
-// NOT_TESTED row the attestation's signed acceptance does not cover, or clean
-// bytes that no longer hash to the attested subject.
+// its hashes, or when the rescan would withhold it: a FAIL row, a LEAD row
+// that no verified, unexpired internal LEAD review clears, a NOT_TESTED row the
+// attestation's signed acceptance does not cover, or clean bytes that no longer
+// hash to the attested subject.
 //
 // A configured feed that does not verify, or has expired, stops the recheck
 // before anything is written, as it stops a scan. So does a feed older than
