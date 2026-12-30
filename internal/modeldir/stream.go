@@ -235,11 +235,13 @@ func (c *Copier) Read(f File, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer fh.Close()
 	if afterCopyOpen != nil {
 		afterCopyOpen(f.Path)
 	}
 	b, err := io.ReadAll(io.LimitReader(fh, maxBytes+1))
+	if cerr := fh.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return nil, err
 	}

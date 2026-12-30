@@ -343,13 +343,11 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		if perr != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
 		}
-		if !pf.changed {
-			if pf.decisionErr != nil {
-				return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
-			}
-			if pf.dec != nil && pf.dec.sig == nil && pf.dec.o.Manifest != nil && pf.dec.o.Manifest.Method == "shards" {
-				return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
-			}
+		if pf.decisionErr != nil || pf.revalErr != nil {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+		}
+		if !pf.changed && pf.dec != nil && pf.dec.sig == nil && pf.dec.o.Manifest != nil && pf.dec.o.Manifest.Method == "shards" {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
 		}
 		pre, preDone = pf, true
 	}
@@ -412,7 +410,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	var sigDec *dirSignatureDecision
 	var sigErr error
 	reusePreflight := false
-	if preDone && pre != nil && !pre.changed {
+	if preDone && pre != nil && !pre.changed && pre.decisionErr == nil && pre.revalErr == nil {
 		switch {
 		case pre.noCandidate:
 			reusePreflight = true
@@ -426,7 +424,8 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 				}
 			}
 		case pre.externalPath != "":
-			reusePreflight = revalidateExternalFile(pre.externalPath, pre.externalSHA)
+			changed, err := revalidateExternalFile(pre.externalPath, pre.externalSHA)
+			reusePreflight = err == nil && !changed
 		}
 	}
 	if reusePreflight {

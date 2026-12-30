@@ -380,26 +380,29 @@ func lexicalRelInside(dir, p string) (string, bool) {
 	return rel, true
 }
 
-func revalidateExternalFile(path, want string) bool {
+func revalidateExternalFile(path, want string) (bool, error) {
 	raw, err := readBundle(path)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return rawHash(raw) == want
+	return rawHash(raw) != want, nil
 }
 
-func revalidatePlannedFiles(copier *modeldir.Copier, files []modeldir.File, hashes map[string]string) bool {
+func revalidatePlannedFiles(copier *modeldir.Copier, files []modeldir.File, hashes map[string]string) (bool, error) {
 	for rel, want := range hashes {
 		f, ok := find(files, rel)
 		if !ok || copier == nil {
-			return false
+			return false, fmt.Errorf("signature %s is not a planned file", rel)
 		}
 		raw, err := copier.Read(f, oms.MaxBundle)
-		if err != nil || rawHash(raw) != want {
-			return false
+		if err != nil {
+			return false, err
+		}
+		if rawHash(raw) != want {
+			return true, nil
 		}
 	}
-	return true
+	return false, nil
 }
 
 // signaturePreflight is the signature decision read before scratch exists,
@@ -413,6 +416,7 @@ type signaturePreflight struct {
 	noCandidate  bool
 	changed      bool
 	decisionErr  error
+	revalErr     error
 }
 
 // preflightSignature reads the directory signature through the planned
@@ -438,12 +442,26 @@ func preflightSignature(dir string, files []modeldir.File, copier *modeldir.Copi
 				return nil, err
 			}
 			sigRel := relInside(dir, p)
+			if sigRel == "" {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s does not resolve inside the directory", lexRel)
+			}
+			if _, ok := find(files, sigRel); !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE target %s is inside the directory but not a planned file", sigRel)
+			}
 			dec, derr := decisionForRaw(sigRel, atRoot, raw, now)
 			pf.dec, pf.decisionErr = dec, derr
 			pf.planHashes = map[string]string{lexRel: rawHash(raw)}
-			if !revalidatePlannedFiles(copier, files, pf.planHashes) {
-				pf.changed = true
+			if sigRel != lexRel {
+				f2, _ := find(files, sigRel)
+				raw2, err := copier.Read(f2, oms.MaxBundle)
+				if err != nil {
+					return nil, err
+				}
+				pf.planHashes[sigRel] = rawHash(raw2)
 			}
+			changed, rerr := revalidatePlannedFiles(copier, files, pf.planHashes)
+			pf.changed = changed
+			pf.revalErr = rerr
 			return pf, nil
 		}
 		raw, err := readBundle(p)
@@ -454,9 +472,8 @@ func preflightSignature(dir string, files []modeldir.File, copier *modeldir.Copi
 		dec, derr := decisionForRaw(sigRel, atRoot, raw, now)
 		pf.dec, pf.decisionErr = dec, derr
 		pf.externalPath, pf.externalSHA = p, rawHash(raw)
-		if !revalidateExternalFile(p, pf.externalSHA) {
-			pf.changed = true
-		}
+		changed, rerr := revalidateExternalFile(p, pf.externalSHA)
+		pf.changed, pf.revalErr = changed, rerr
 		return pf, nil
 	}
 	if len(atRoot) == 0 {
@@ -490,9 +507,8 @@ func preflightSignature(dir string, files []modeldir.File, copier *modeldir.Copi
 	case 1:
 		dec, derr := decisionForRaw(foundRel, atRoot, raw, now)
 		pf.dec, pf.decisionErr = dec, derr
-		if !revalidatePlannedFiles(copier, files, hashes) {
-			pf.changed = true
-		}
+		changed, rerr := revalidatePlannedFiles(copier, files, hashes)
+		pf.changed, pf.revalErr = changed, rerr
 		return pf, nil
 	default:
 		pf.dec = &dirSignatureDecision{sig: &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
@@ -511,12 +527,23 @@ func dirSignatureDecisionAt(dir, root string, files []modeldir.File, now time.Ti
 	}
 	p, sigRel := strings.TrimSpace(os.Getenv("SOCAIR_OMS_SIGNATURE")), ""
 	if p != "" {
-		// A named signature inside the directory is read from the snapshot,
-		// so the bytes verified are the bytes the scan holds.
-		if sigRel = relInside(dir, p); sigRel != "" {
-			if _, ok := find(files, sigRel); ok {
-				p = filepath.Join(root, filepath.FromSlash(sigRel))
+		// A named signature inside the directory must be a planned file that
+		// resolves to a planned file, read from the snapshot so the bytes
+		// verified are the bytes the scan holds.
+		if lexRel, inside := lexicalRelInside(dir, p); inside {
+			if _, ok := find(files, lexRel); !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s is inside the directory but not a planned file", lexRel)
 			}
+			sigRel = relInside(dir, p)
+			if sigRel == "" {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE %s does not resolve inside the directory", lexRel)
+			}
+			if _, ok := find(files, sigRel); !ok {
+				return nil, fmt.Errorf("SOCAIR_OMS_SIGNATURE target %s is inside the directory but not a planned file", sigRel)
+			}
+			p = filepath.Join(root, filepath.FromSlash(sigRel))
+		} else {
+			sigRel = relInside(dir, p)
 		}
 	} else {
 		var found []string

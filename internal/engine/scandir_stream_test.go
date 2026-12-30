@@ -1364,3 +1364,223 @@ func TestDirectoryStreamEnvSignatureMutationRefusesShortVolume(t *testing.T) {
 		})
 	}
 }
+
+func blockingCountingVerifier(t *testing.T) (script, count, started string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell blocking helper")
+	}
+	if _, err := os.Stat("/bin/sleep"); err != nil {
+		t.Skip("/bin/sleep unavailable")
+	}
+	started = filepath.Join(t.TempDir(), "started")
+	count = filepath.Join(t.TempDir(), "calls")
+	script = filepath.Join(t.TempDir(), "verifier.sh")
+	body := "#!/bin/sh\n/bin/cat >/dev/null\nprintf 'started' > '" + started + "'\n/bin/sleep 0.2\n" +
+		"printf 'x\\n' >> '" + count + "'\n" +
+		"printf '%s\\n' '{\"state\":\"verified\",\"signer\":\"releases@example.com (https://issuer.example)\",\"detail\":\"fake verified\"}'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(count, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return script, count, started
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("file %s did not appear", path)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestDirectoryStreamBlockingVerifierDeletionOrUnreadableRefuses(t *testing.T) {
+	for _, target := range []string{"root", "external"} {
+		for _, mutate := range []string{"delete", "unreadable"} {
+			t.Run(target+"/"+mutate, func(t *testing.T) {
+				if mutate == "unreadable" {
+					probe := filepath.Join(t.TempDir(), "probe")
+					if err := os.WriteFile(probe, []byte("x"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(probe, 0o000); err != nil {
+						t.Fatal(err)
+					}
+					_, err := os.ReadFile(probe)
+					_ = os.Chmod(probe, 0o600)
+					if err == nil {
+						t.Skip("user can read a 000 file")
+					}
+				}
+				keylessEnv(t, "verified")
+				script, count, started := blockingCountingVerifier(t)
+				t.Setenv("SOCAIR_SIGSTORE_VERIFIER", script)
+				scratch := t.TempDir()
+				t.Setenv("SOCAIR_SCAN_TMP", scratch)
+				dir := vectorCopy(t, "keyless")
+				sigPath := filepath.Join(dir, "model.sig")
+				if target == "external" {
+					ext := filepath.Join(t.TempDir(), "external.sig")
+					raw, err := os.ReadFile(sigPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(ext, raw, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(sigPath); err != nil {
+						t.Fatal(err)
+					}
+					sigPath = ext
+					t.Setenv("SOCAIR_OMS_SIGNATURE", ext)
+				}
+				body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+					{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+				for _, name := range []string{"model-a.safetensors", "model-b.safetensors"} {
+					if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				plan, err := modeldir.PlanDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				peak := shortPeak(t, dir, plan)
+				prev := diskfree.Available
+				t.Cleanup(func() { diskfree.Available = prev })
+				diskfree.Available = func(string) (uint64, bool) { return uint64(peak), true }
+				type result struct {
+					d   *report.Document
+					err error
+				}
+				done := make(chan result, 1)
+				go func() {
+					d, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+					done <- result{d, err}
+				}()
+				waitForFile(t, started)
+				if mutate == "delete" {
+					if err := os.Remove(sigPath); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.Chmod(sigPath, 0o000); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(sigPath, 0o644) })
+				}
+				select {
+				case r := <-done:
+					var short *diskfree.ShortError
+					if !errors.As(r.err, &short) {
+						t.Fatalf("err = %v, want total refusal for deleted/unreadable signature", r.err)
+					}
+					if r.err == nil || !strings.Contains(r.err.Error(), "SOCAIR_SCAN_TMP") {
+						t.Fatalf("err = %v, want refusal naming SOCAIR_SCAN_TMP", r.err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("scan did not finish")
+				}
+				if got := verifierCalls(t, count); got != 1 {
+					t.Fatalf("keyless verifier ran %d time(s), want 1", got)
+				}
+				if left, _ := os.ReadDir(scratch); len(left) != 0 {
+					t.Fatalf("scratch left behind: %v", left)
+				}
+			})
+		}
+	}
+}
+
+func TestDirectoryStreamAliasTargetMutationDuringCopy(t *testing.T) {
+	keylessEnv(t, "verified")
+	script, count := countingVerifier(t)
+	t.Setenv("SOCAIR_SIGSTORE_VERIFIER", script)
+	scratch := t.TempDir()
+	t.Setenv("SOCAIR_SCAN_TMP", scratch)
+	dir := vectorCopy(t, "keyless")
+	alias := filepath.Join(dir, "alias.sig")
+	if err := os.Symlink("model.sig", alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOCAIR_OMS_SIGNATURE", alias)
+	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+	for _, name := range []string{"model-a.safetensors", "model-b.safetensors"} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := modeldir.PlanDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peak := shortPeak(t, dir, plan)
+	prev := diskfree.Available
+	t.Cleanup(func() { diskfree.Available = prev })
+	diskfree.Available = func(string) (uint64, bool) { return uint64(peak), true }
+	info, err := os.Stat(filepath.Join(dir, "model.sig"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeFileCopy = func(rel string) {
+		if rel != "model.sig" {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, "model.sig"), bytes.Repeat([]byte(" "), int(info.Size())), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { beforeFileCopy = nil })
+
+	d, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+	if err != nil {
+		t.Fatalf("alias target mutation scan: %v", err)
+	}
+	if d == nil {
+		t.Fatal("scan returned no report")
+	}
+	if strings.Contains(d.Artifact.PublisherSigningState, "OMS") {
+		t.Fatalf("publisher signing state %q, want no stale OMS decision after target changed", d.Artifact.PublisherSigningState)
+	}
+	if got := verifierCalls(t, count); got != 1 {
+		t.Fatalf("keyless verifier ran %d time(s), want 1", got)
+	}
+}
+
+func TestDirectoryUnplannedInsideSignaturePathRefused(t *testing.T) {
+	publisherEnv(t, "", "")
+	for _, k := range []string{"SOCAIR_SCAN_TMP", "SOCAIR_SIGSTORE_VERIFIER"} {
+		t.Setenv(k, "")
+	}
+	dir := modelRepo(t, map[string]string{".cache/model.sig": "not a bundle"})
+	t.Setenv("SOCAIR_OMS_SIGNATURE", filepath.Join(dir, ".cache", "model.sig"))
+	if _, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil); err == nil || !strings.Contains(err.Error(), "not a planned file") {
+		t.Fatalf("err = %v, want refusal of unplanned inside signature path", err)
+	}
+}
+
+func TestDirectoryOutsideSymlinkSignaturePathRefused(t *testing.T) {
+	publisherEnv(t, "", "")
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.sig")
+	if err := os.WriteFile(outside, []byte("not a bundle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "model.sig")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOCAIR_OMS_SIGNATURE", filepath.Join(dir, "model.sig"))
+	files := []modeldir.File{{Path: "model.sig", Role: modeldir.RoleOther}}
+	if _, err := dirSignatureDecisionAt(dir, t.TempDir(), files, parityStart()); err == nil || !strings.Contains(err.Error(), "does not resolve inside") {
+		t.Fatalf("err = %v, want refusal of outside symlink signature path", err)
+	}
+}
