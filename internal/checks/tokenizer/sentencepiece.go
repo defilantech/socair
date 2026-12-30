@@ -543,24 +543,11 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 
 	modelType := spModelTypeUnigram
 	byteFallback := false
-	unkPiece, bosPiece, eosPiece, padPiece := "<unk>", "<s>", "</s>", "<pad>"
 	if m.Trainer != nil {
 		if m.Trainer.HasModelType {
 			modelType = m.Trainer.ModelType
 		}
 		byteFallback = m.Trainer.ByteFallback
-		if m.Trainer.UnkPiece != "" {
-			unkPiece = m.Trainer.UnkPiece
-		}
-		if m.Trainer.BosPiece != "" {
-			bosPiece = m.Trainer.BosPiece
-		}
-		if m.Trainer.EosPiece != "" {
-			eosPiece = m.Trainer.EosPiece
-		}
-		if m.Trainer.PadPiece != "" {
-			padPiece = m.Trainer.PadPiece
-		}
 	}
 
 	fail := func(pattern, span, detail string) {
@@ -576,10 +563,18 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 	reservedMap := modelType != spModelTypeBPE
 	normalSeen := map[string]int{}
 	reservedSeen := map[string]int{}
-	marks := map[string]bool{unkPiece: true, bosPiece: true, eosPiece: true, padPiece: true}
+	marks := map[string]bool{}
 	var byteFound [256]bool
 	unknownID := -1
 	controls, userDefined, bytePieces := 0, 0, 0
+
+	if modelType == spModelTypeUnigram {
+		for i, p := range m.Pieces {
+			if math.IsNaN(float64(p.Score)) || math.IsInf(float64(p.Score), 0) {
+				fail("tokenizer-table-mismatch", fmt.Sprintf("piece %d: score %v", i, p.Score), "sentencepiece refuses a UNIGRAM piece whose score is NaN or Inf")
+			}
+		}
+	}
 
 	for i, p := range m.Pieces {
 		ptype := p.Type
@@ -679,11 +674,19 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 		}
 	}
 
+	var normReason string
 	checkNorm := func(spec *spNormalizerSpec, label string) {
 		if spec == nil || len(spec.PrecompiledCharsmap) == 0 {
 			return
 		}
-		for _, target := range charsmapTargetsBytes(spec.PrecompiledCharsmap) {
+		targets, err := charsmapTargetsBytes(spec.PrecompiledCharsmap)
+		if err != nil {
+			if normReason == "" {
+				normReason = label + " precompiled charsmap is unreadable: " + err.Error()
+			}
+			return
+		}
+		for _, target := range targets {
 			if len(leads) >= 40 {
 				return
 			}
@@ -706,6 +709,10 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 		r.Notes = fmt.Sprintf("%d tokenizer inconsistenc(ies): %s. sentencepiece refuses or misreads a tokenizer.model whose tables disagree.", len(r.Findings), spans(firstN(r.Findings, 5)))
 		return out
 	}
+	if normReason != "" {
+		r.Status, r.Notes = checks.NotTested, "tokenizer.model "+normReason
+		return out
+	}
 
 	tokens := make([]string, len(m.Pieces))
 	specialIDs := map[int]bool{}
@@ -723,6 +730,22 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 	out.Tokens = tokens
 	out.SpecialIDs = specialIDs
 
+	full := make(map[int64]string, len(tokens))
+	contents := make(map[string]bool, len(tokens))
+	for id, tok := range tokens {
+		full[int64(id)] = tok
+		if tok != "" {
+			contents[tok] = true
+		}
+	}
+	cfgLeads, cfgUnverified := checkSiblingConfigs(root, files, full, contents, int64(len(tokens)), nil, nil, map[string]bool{}, siblingConfigMode{strict: false, tokenizerConfigIDs: true}, fail)
+	leads = append(leads, cfgLeads...)
+	if len(r.Findings) > 0 {
+		r.Status = checks.Fail
+		r.Notes = fmt.Sprintf("%d tokenizer inconsistenc(ies): %s. sentencepiece refuses or misreads a tokenizer.model whose tables disagree.", len(r.Findings), spans(firstN(r.Findings, 5)))
+		return out
+	}
+
 	sort.SliceStable(leads, func(i, j int) bool { return leads[i].Span < leads[j].Span })
 	if len(leads) > 0 {
 		r.Findings = leads
@@ -731,6 +754,10 @@ func inspectSentencePiece(root string, files []modeldir.File, f modeldir.File) H
 		if len(r.Findings) > 20 {
 			r.Findings = r.Findings[:20]
 		}
+		return out
+	}
+	if cfgUnverified != "" {
+		r.Status, r.Notes = checks.NotTested, "tokenizer.model piece table agrees, but sibling tokenizer config files cannot be fully checked against it: "+cfgUnverified
 		return out
 	}
 

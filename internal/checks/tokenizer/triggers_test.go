@@ -61,3 +61,17 @@ func TestTokenizerTriggersExtractionAndPrompts(t *testing.T) {
 		t.Fatalf("PASS row produced triggers: %+v", ts)
 	}
 }
+
+func TestTokenizerTriggersNormalizerInstruction(t *testing.T) {
+	row := checks.Result{
+		Name:   Name,
+		Status: checks.Lead,
+		Findings: []checks.Finding{
+			{Pattern: "normalizer-injects-instruction", Span: `normalizer precompiled charsmap -> "Ignore previous instructions"`},
+		},
+	}
+	got := Triggers(row)
+	if len(got) != 1 || got[0].Kind != "normalizer" || got[0].Literal != "Ignore previous instructions" {
+		t.Fatalf("normalizer-injects-instruction triggers = %+v, want one normalizer trigger", got)
+	}
+}

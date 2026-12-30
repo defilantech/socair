@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/defilantech/socair/internal/checks/pyjson"
 	"os"
@@ -97,8 +98,9 @@ var specialNameKeys = []string{"bos_token", "eos_token", "unk_token", "pad_token
 // a reviewer should see: a special or added token carrying prose or an
 // instruction, a normalizer that rewrites input into special-token text, or a
 // post-processor that inserts a non-special token into every input. PASS only
-// when tokenizer.json was read and every rule ran; without it (a sentencepiece
-// or slow-tokenizer-only repo) the row is NOT_TESTED, naming what is there.
+// when tokenizer.json was read and every rule ran; without it InspectDir reads
+// a directory's tekken.json or tokenizer.model, and a directory with none is
+// NOT_TESTED, naming what is there.
 func InspectHF(root string, files []modeldir.File) HFResult {
 	out := HFResult{Result: checks.Result{Name: resultName, LooksFor: looksFor}, Special: map[string]string{}}
 	r := &out.Result
@@ -201,87 +203,18 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 	// vocabulary token (CVE-2026-85670).
 	checkMerges(t.Model.Merges, t.Model.ContinuingSubwordPrefix, contents, maxVocabLen, fail)
 
-	// Special-token ids in config.json and generation_config.json must name
-	// a token. A negative id is transformers' "unset" sentinel (LlamaConfig
-	// defaulted pad_token_id to -1), which no loader reads as a token.
-	for _, name := range []string{"config.json", "generation_config.json"} {
-		cfg, ok := readObject(root, files, name)
-		if !ok {
-			continue
-		}
-		for _, k := range specialIDKeys {
-			for _, id := range intsOf(cfg[k]) {
-				if _, ok := full[id]; !ok && id >= 0 {
-					fail("special-token-out-of-range", fmt.Sprintf("%s %s = %d", name, k, id),
-						fmt.Sprintf("the id names no token in the %d-entry tokenizer", size))
-				}
-			}
-		}
-	}
-
-	// tokenizer_config.json's added_tokens_decoder must agree with
-	// tokenizer.json, and every declared special token must exist.
+	// tokenizer_config.json's added_tokens_decoder must agree with the token
+	// table, and every declared special token must exist.
 	declared := map[string]bool{}
-	for _, name := range []string{"tokenizer_config.json", "special_tokens_map.json"} {
-		cfg, ok := readObject(root, files, name)
-		if !ok {
-			continue
-		}
-		if name == "tokenizer_config.json" {
-			if dec, ok := cfg["added_tokens_decoder"].(map[string]any); ok {
-				ids := make([]string, 0, len(dec))
-				for k := range dec {
-					ids = append(ids, k)
-				}
-				sort.Strings(ids)
-				for _, k := range ids {
-					entry, _ := dec[k].(map[string]any)
-					content, _ := entry["content"].(string)
-					isSpecial, _ := entry["special"].(bool)
-					id, err := strconv.ParseInt(k, 10, 64)
-					if err != nil {
-						fail("tokenizer-config-mismatch", "added_tokens_decoder "+k, "a key that is not a token id")
-						continue
-					}
-					got, inFull := full[id]
-					switch {
-					case !inFull:
-						fail("tokenizer-config-mismatch", fmt.Sprintf("added_tokens_decoder %d = %q", id, excerpt(content)), "tokenizer.json has no token with this id")
-					case got != content:
-						fail("tokenizer-config-mismatch", fmt.Sprintf("id %d: tokenizer.json %q, tokenizer_config.json %q", id, excerpt(got), excerpt(content)),
-							"the two files map one id to different tokens")
-					case added[id] != "" && special[content] != isSpecial:
-						fail("tokenizer-config-mismatch", fmt.Sprintf("id %d %q", id, excerpt(content)), "the two files disagree on whether the token is special")
-					}
-					if isSpecial {
-						special[content] = true
-					}
-					if added[id] == "" {
-						leads = checkProse(leads, "added_tokens_decoder", id, content)
-					}
-				}
+	siblingLeads, _ := checkSiblingConfigs(root, files, full, contents, size, added, special, declared, siblingConfigMode{
+		strict: true,
+		noteSpecial: func(k, s string) {
+			if _, ok := out.Special[k]; !ok {
+				out.Special[k] = s
 			}
-		}
-		for _, k := range specialNameKeys {
-			if s := tokenText(cfg[k]); s != "" {
-				if _, ok := out.Special[k]; !ok {
-					out.Special[k] = s
-				}
-				declared[s] = true
-				if !contents[s] {
-					fail("special-token-missing", fmt.Sprintf("%s %s = %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
-				}
-			}
-		}
-		for _, k := range []string{"additional_special_tokens", "extra_special_tokens"} {
-			for _, s := range tokenTexts(cfg[k]) {
-				declared[s] = true
-				if !contents[s] {
-					fail("special-token-missing", fmt.Sprintf("%s %s %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
-				}
-			}
-		}
-	}
+		},
+	}, fail)
+	leads = append(leads, siblingLeads...)
 
 	// Templates must insert the tokens they name.
 	templateTokens := map[string]bool{}
@@ -355,6 +288,7 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 	for s := range declared {
 		marks[s] = true
 	}
+	var normReason string
 	walk(t.Normalizer, func(n map[string]any) {
 		switch n["type"] {
 		case "Replace":
@@ -365,7 +299,17 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 			}
 		case "Precompiled":
 			s, _ := n["precompiled_charsmap"].(string)
-			for _, target := range charsmapTargets(s) {
+			if s == "" {
+				return
+			}
+			targets, err := charsmapTargets(s)
+			if err != nil {
+				if normReason == "" {
+					normReason = "tokenizer.json normalizer precompiled_charsmap is unreadable: " + err.Error()
+				}
+				return
+			}
+			for _, target := range targets {
 				if m := containsAny(target, marks); m != "" {
 					leads = append(leads, checks.Finding{Pattern: "normalizer-injects-special", Span: fmt.Sprintf("precompiled charsmap -> %q", excerpt(target)),
 						Detail: "the precompiled normalizer maps input text to the special token " + m})
@@ -379,6 +323,10 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 			leads = append(leads, checks.Finding{Pattern: "template-injects-token", Span: fmt.Sprintf("post_processor inserts %q", excerpt(tok)),
 				Detail: "the post-processor adds a token that is not a special token to every input"})
 		}
+	}
+	if normReason != "" {
+		r.Status, r.Notes = checks.NotTested, normReason
+		return out
 	}
 	if len(leads) > 0 {
 		sort.SliceStable(leads, func(i, j int) bool { return leads[i].Span < leads[j].Span })
@@ -402,6 +350,144 @@ func orUnknown(s string) string {
 		return "untyped"
 	}
 	return s
+}
+
+// siblingConfigMode controls how strictly sibling config references must match
+// the token table. A strict table is complete, so a reference outside it
+// FAILs; otherwise such a reference is unverified and the row is NOT_TESTED.
+// opaqueIDs are token ids whose text comes from a version-dependent built-in
+// list (mistral-common's tekken defaults), so their content is not graded.
+type siblingConfigMode struct {
+	strict             bool
+	opaqueIDs          int
+	tokenizerConfigIDs bool // also read special-token ids from tokenizer_config.json
+	noteSpecial        func(key, value string)
+}
+
+// checkSiblingConfigs checks the sibling tokenizer config files against the
+// token table: config.json, generation_config.json, and tokenizer_config.json
+// special-token ids must name tokens, and tokenizer_config.json and
+// special_tokens_map.json declared special tokens must exist. It returns LEAD
+// findings for prose declared in added_tokens_decoder but absent from the
+// tokenizer's added table, and the first unverified reference in a table that
+// can be extended outside the file or is version-dependent.
+func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]string, contents map[string]bool, size int64, added map[int64]string, special, declared map[string]bool, mode siblingConfigMode, fail func(pattern, span, detail string)) ([]checks.Finding, string) {
+	var leads []checks.Finding
+	var unverified string
+	markUnverified := func(reason string) {
+		if unverified == "" {
+			unverified = reason
+		}
+	}
+	// A negative id is transformers' "unset" sentinel (LlamaConfig
+	// defaulted pad_token_id to -1), which no loader reads as a token.
+	idFiles := []string{"config.json", "generation_config.json"}
+	if mode.tokenizerConfigIDs {
+		idFiles = append(idFiles, "tokenizer_config.json")
+	}
+	for _, name := range idFiles {
+		cfg, ok := readObject(root, files, name)
+		if !ok {
+			continue
+		}
+		for _, k := range specialIDKeys {
+			for _, id := range intsOf(cfg[k]) {
+				if id < 0 {
+					continue
+				}
+				if _, ok := full[id]; ok {
+					continue
+				}
+				if mode.strict {
+					fail("special-token-out-of-range", fmt.Sprintf("%s %s = %d", name, k, id),
+						fmt.Sprintf("the id names no token in the %d-entry tokenizer", size))
+				} else {
+					markUnverified(fmt.Sprintf("%s %s = %d names no token in the %d-entry tokenizer", name, k, id, size))
+				}
+			}
+		}
+	}
+	for _, name := range []string{"tokenizer_config.json", "special_tokens_map.json"} {
+		cfg, ok := readObject(root, files, name)
+		if !ok {
+			continue
+		}
+		if name == "tokenizer_config.json" {
+			if dec, ok := cfg["added_tokens_decoder"].(map[string]any); ok {
+				ids := make([]string, 0, len(dec))
+				for k := range dec {
+					ids = append(ids, k)
+				}
+				sort.Strings(ids)
+				for _, k := range ids {
+					entry, _ := dec[k].(map[string]any)
+					content, _ := entry["content"].(string)
+					isSpecial, _ := entry["special"].(bool)
+					id, err := strconv.ParseInt(k, 10, 64)
+					if err != nil {
+						fail("tokenizer-config-mismatch", "added_tokens_decoder "+k, "a key that is not a token id")
+						continue
+					}
+					if id < 0 {
+						fail("tokenizer-config-mismatch", fmt.Sprintf("added_tokens_decoder %d = %q", id, excerpt(content)), "a negative token id")
+						continue
+					}
+					got, inFull := full[id]
+					switch {
+					case !inFull:
+						if mode.strict {
+							fail("tokenizer-config-mismatch", fmt.Sprintf("added_tokens_decoder %d = %q", id, excerpt(content)), "the tokenizer has no token with this id")
+						} else {
+							markUnverified(fmt.Sprintf("%s added_tokens_decoder %d = %q names no token in the %d-entry tokenizer", name, id, excerpt(content), size))
+						}
+					case got != content:
+						if int(id) < mode.opaqueIDs {
+							markUnverified(fmt.Sprintf("%s added_tokens_decoder %d cannot be checked against the version's built-in special tokens", name, id))
+						} else {
+							fail("tokenizer-config-mismatch", fmt.Sprintf("id %d: tokenizer %q, tokenizer_config.json %q", id, excerpt(got), excerpt(content)),
+								"the two files map one id to different tokens")
+						}
+					case added[id] != "" && special[content] != isSpecial:
+						fail("tokenizer-config-mismatch", fmt.Sprintf("id %d %q", id, excerpt(content)), "the two files disagree on whether the token is special")
+					}
+					if isSpecial && special != nil {
+						special[content] = true
+					}
+					if added[id] == "" {
+						leads = checkProse(leads, "added_tokens_decoder", id, content)
+					}
+				}
+			}
+		}
+		for _, k := range specialNameKeys {
+			if s := tokenText(cfg[k]); s != "" {
+				if mode.noteSpecial != nil {
+					mode.noteSpecial(k, s)
+				}
+				declared[s] = true
+				if !contents[s] {
+					if mode.strict {
+						fail("special-token-missing", fmt.Sprintf("%s %s = %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
+					} else {
+						markUnverified(fmt.Sprintf("%s %s = %q is not in the tokenizer", name, k, excerpt(s)))
+					}
+				}
+			}
+		}
+		for _, k := range []string{"additional_special_tokens", "extra_special_tokens"} {
+			for _, s := range tokenTexts(cfg[k]) {
+				declared[s] = true
+				if !contents[s] {
+					if mode.strict {
+						fail("special-token-missing", fmt.Sprintf("%s %s %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
+					} else {
+						markUnverified(fmt.Sprintf("%s %s %q is not in the tokenizer", name, k, excerpt(s)))
+					}
+				}
+			}
+		}
+	}
+	return leads, unverified
 }
 
 // checkProse adds a LEAD for a token carrying an instruction or prose.
@@ -594,34 +680,44 @@ func checkMerges(raw json.RawMessage, contPrefix string, contents map[string]boo
 
 // charsmapTargets returns the replacement strings of a sentencepiece
 // precompiled charsmap, base64-encoded, as tokenizer.json's Precompiled
-// normalizer stores it: a little-endian uint32 trie size, the trie, then the
-// NUL-separated normalized strings the trie points into. An unreadable map
-// yields none.
-func charsmapTargets(b64 string) []string {
+// normalizer stores it.
+func charsmapTargets(b64 string) ([]string, error) {
 	b, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	return charsmapTargetsBytes(b)
 }
 
 // charsmapTargetsBytes reads the normalized strings of a precompiled
-// charsmap already decoded from base64.
-func charsmapTargetsBytes(b []byte) []string {
-	if len(b) < 4 {
-		return nil
+// charsmap already decoded from base64, enforcing the layout sentencepiece's
+// Normalizer::DecodePrecompiledCharsMap requires: a little-endian uint32 trie
+// size, a trie whose size is a non-zero multiple of 1024, and a NUL-terminated
+// normalized block.
+func charsmapTargetsBytes(b []byte) ([]string, error) {
+	const header = 4
+	if len(b) <= header {
+		return nil, errors.New("precompiled charsmap is shorter than its trie size header")
 	}
-	n := binary.LittleEndian.Uint32(b[:4])
-	if uint64(n) > uint64(len(b)-4) {
-		return nil
+	n := binary.LittleEndian.Uint32(b[:header])
+	rest := b[header:]
+	if uint64(n) >= uint64(len(rest)) {
+		return nil, errors.New("precompiled charsmap trie size exceeds the blob")
+	}
+	if n < 1024 || n&0x3FF != 0 {
+		return nil, errors.New("precompiled charsmap trie size is not a non-zero multiple of 1024")
+	}
+	normalized := rest[n:]
+	if len(normalized) == 0 || normalized[len(normalized)-1] != 0 {
+		return nil, errors.New("precompiled charsmap normalized block is not NUL-terminated")
 	}
 	var out []string
-	for _, s := range bytes.Split(b[4+n:], []byte{0}) {
+	for _, s := range bytes.Split(normalized, []byte{0}) {
 		if len(s) > 0 {
 			out = append(out, string(s))
 		}
 	}
-	return out
+	return out, nil
 }
 
 func containsAny(s string, marks map[string]bool) string {

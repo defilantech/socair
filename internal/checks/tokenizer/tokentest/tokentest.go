@@ -26,10 +26,12 @@ type TekkenSpecial struct {
 	IsControl bool
 }
 
-// TekkenConfig is tekken.json's config object.
+// TekkenConfig is tekken.json's config object. OmitPattern drops the
+// required pattern key for a malformed-config fixture.
 type TekkenConfig struct {
 	Version                 string
 	Pattern                 string
+	OmitPattern             bool
 	NumVocabTokens          int
 	DefaultVocabSize        int
 	DefaultNumSpecialTokens int
@@ -58,15 +60,22 @@ func Tekken(cfg TekkenConfig, vocab []TekkenToken, special []TekkenSpecial) []by
 		}
 		vj = append(vj, tekkenTokenJSON{Rank: t.Rank, TokenBytes: raw, TokenStr: t.TokenStr})
 	}
+	cfgMap := map[string]any{
+		"num_vocab_tokens":           cfg.NumVocabTokens,
+		"default_vocab_size":         cfg.DefaultVocabSize,
+		"default_num_special_tokens": cfg.DefaultNumSpecialTokens,
+		"version":                    cfg.Version,
+	}
+	if !cfg.OmitPattern {
+		p := cfg.Pattern
+		if p == "" {
+			p = "(?s).+"
+		}
+		cfgMap["pattern"] = p
+	}
 	doc := map[string]any{
-		"config": map[string]any{
-			"pattern":                    cfg.Pattern,
-			"num_vocab_tokens":           cfg.NumVocabTokens,
-			"default_vocab_size":         cfg.DefaultVocabSize,
-			"default_num_special_tokens": cfg.DefaultNumSpecialTokens,
-			"version":                    cfg.Version,
-		},
-		"vocab": vj,
+		"config": cfgMap,
+		"vocab":  vj,
 	}
 	if special != nil {
 		sj := make([]tekkenSpecialJSON, 0, len(special))

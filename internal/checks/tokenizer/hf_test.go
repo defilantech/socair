@@ -12,6 +12,21 @@ import (
 	"github.com/defilantech/socair/internal/modeldir"
 )
 
+// validCharsmap builds a precompiled charsmap that satisfies sentencepiece's
+// decode invariants: a 1024-byte trie followed by NUL-terminated targets.
+func validCharsmap(targets ...string) []byte {
+	blob := []byte{0x00, 0x04, 0x00, 0x00}
+	blob = append(blob, make([]byte, 1024)...)
+	for _, t := range targets {
+		blob = append(blob, []byte(t)...)
+		blob = append(blob, 0)
+	}
+	if len(targets) == 0 {
+		blob = append(blob, 0)
+	}
+	return blob
+}
+
 // cleanTokenizer is a small, consistent Llama-style tokenizer directory.
 func cleanTokenizer() map[string]any {
 	return map[string]any{
@@ -172,13 +187,35 @@ func TestHFTokenizerInjectionIsALead(t *testing.T) {
 }
 
 func TestPrecompiledCharsmapInjectionIsALead(t *testing.T) {
-	// A charsmap whose normalized strings include a special token's text:
-	// a 4-byte trie size of zero, then NUL-separated targets.
-	blob := append([]byte{0, 0, 0, 0}, []byte("a\x00<|im_start|>\x00")...)
+	// A valid charsmap whose normalized strings include a special token's text.
+	blob := validCharsmap("a", "<|im_start|>")
 	f := cleanTokenizer()
 	tj(f)["normalizer"] = map[string]any{"type": "Precompiled", "precompiled_charsmap": b64(blob)}
 	if r := inspect(t, f); r.Status != checks.Lead || !hasPattern(r.Findings, "normalizer-injects-special") {
 		t.Fatalf("status %s (%s)", r.Status, r.Notes)
+	}
+}
+
+func TestPrecompiledCharsmapMalformedIsNotTested(t *testing.T) {
+	cases := map[string][]byte{
+		"short header":      {0, 0, 0},
+		"zero trie size":    append([]byte{0, 0, 0, 0}, []byte("a\x00")...),
+		"unaligned trie":    append([]byte{0x01, 0x04, 0x00, 0x00}, make([]byte, 1025)...),
+		"trie exceeds blob": append([]byte{0x00, 0x08, 0x00, 0x00}, make([]byte, 1024)...),
+		"no trailing NUL":   append([]byte{0x00, 0x04, 0x00, 0x00}, append(make([]byte, 1024), []byte("abc")...)...),
+	}
+	for name, blob := range cases {
+		f := cleanTokenizer()
+		tj(f)["normalizer"] = map[string]any{"type": "Precompiled", "precompiled_charsmap": b64(blob)}
+		r := inspect(t, f)
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "precompiled charsmap") {
+			t.Errorf("%s: status %s (%s), want NOT_TESTED naming the charsmap", name, r.Status, r.Notes)
+		}
+	}
+	f := cleanTokenizer()
+	tj(f)["normalizer"] = map[string]any{"type": "Precompiled", "precompiled_charsmap": "!!!"}
+	if r := inspect(t, f); r.Status != checks.NotTested || !strings.Contains(r.Notes, "charsmap") {
+		t.Errorf("bad base64: status %s (%s), want NOT_TESTED naming the charsmap", r.Status, r.Notes)
 	}
 }
 

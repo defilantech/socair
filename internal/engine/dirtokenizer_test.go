@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/defilantech/socair/internal/report"
@@ -13,7 +14,7 @@ import (
 
 const tekkenCleanJSON = `{"config":{"pattern":"","num_vocab_tokens":2,"default_vocab_size":4,"default_num_special_tokens":2,"version":"v11"},"vocab":[{"rank":0,"token_bytes":"AA==","token_str":"\u0000"},{"rank":1,"token_bytes":"AQ==","token_str":"\u0001"}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`
 
-const tekkenDuplicateRankJSON = `{"config":{"num_vocab_tokens":2,"default_vocab_size":4,"default_num_special_tokens":2,"version":"v11"},"vocab":[{"rank":0,"token_bytes":"AA=="},{"rank":0,"token_bytes":"AQ=="}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`
+const tekkenDuplicateRankJSON = `{"config":{"pattern":"(?s).+","num_vocab_tokens":2,"default_vocab_size":4,"default_num_special_tokens":2,"version":"v11"},"vocab":[{"rank":0,"token_bytes":"AA==","token_str":null},{"rank":0,"token_bytes":"AQ==","token_str":null}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`
 
 // dirWithTokenizer writes a model directory with no tokenizer.json and the
 // named tokenizer file, built inline with stdlib helpers so the reproduction
@@ -120,6 +121,51 @@ func TestDirectoryTokenizerTekkenDuplicateRankFails(t *testing.T) {
 	if d.PromotionAuthorization.Authorized {
 		t.Fatal("a tokenizer FAIL must withhold the directory")
 	}
+}
+
+func TestDirectoryTokenizerFallbackChecksSiblingConfigs(t *testing.T) {
+	t.Run("tekken with out-of-range bos_token_id fails", func(t *testing.T) {
+		dir := dirWithTokenizer(t, "tekken.json", []byte(tekkenCleanJSON))
+		if err := os.WriteFile(filepath.Join(dir, "tokenizer_config.json"), []byte(`{"bos_token_id":999}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d, err := Scan(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := row(d, "Tokenizer config")
+		if r.Status != report.StatusFail || !strings.Contains(r.Evidence, "special-token-out-of-range") {
+			t.Fatalf("Tokenizer config = %s evidence %q (%s), want FAIL special-token-out-of-range", r.Status, r.Evidence, r.Notes)
+		}
+	})
+	t.Run("sentencepiece with missing declared token is not tested", func(t *testing.T) {
+		dir := dirWithTokenizer(t, "tokenizer.model", spTestUnigram())
+		if err := os.WriteFile(filepath.Join(dir, "special_tokens_map.json"), []byte(`{"additional_special_tokens":["<|ghost|>"]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d, err := Scan(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := row(d, "Tokenizer config")
+		if r.Status != report.StatusNotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
+			t.Fatalf("Tokenizer config = %s (%s), want NOT_TESTED naming the unverified config", r.Status, r.Notes)
+		}
+	})
+	t.Run("sentencepiece with conflicting added token fails", func(t *testing.T) {
+		dir := dirWithTokenizer(t, "tokenizer.model", spTestUnigram())
+		if err := os.WriteFile(filepath.Join(dir, "tokenizer_config.json"), []byte(`{"added_tokens_decoder":{"3":{"content":"<|evil|>","special":true}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d, err := Scan(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := row(d, "Tokenizer config")
+		if r.Status != report.StatusFail || !strings.Contains(r.Evidence, "tokenizer-config-mismatch") {
+			t.Fatalf("Tokenizer config = %s evidence %q (%s), want FAIL tokenizer-config-mismatch", r.Status, r.Evidence, r.Notes)
+		}
+	})
 }
 
 func TestDirectoryTokenizerTekkenFileRole(t *testing.T) {

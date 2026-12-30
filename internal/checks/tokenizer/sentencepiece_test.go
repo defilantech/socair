@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,12 +46,7 @@ func spBPEModel() tokentest.SPModel {
 func spCleanBPE() []byte { return tokentest.SentencePiece(spBPEModel()) }
 
 func spCharsmap(targets ...string) []byte {
-	out := []byte{0, 0, 0, 0}
-	for _, t := range targets {
-		out = append(out, []byte(t)...)
-		out = append(out, 0)
-	}
-	return out
+	return validCharsmap(targets...)
 }
 
 func TestSentencePieceCleanPasses(t *testing.T) {
@@ -81,6 +77,76 @@ func TestSentencePieceUnigramCleanPasses(t *testing.T) {
 	}
 	if !strings.Contains(r.Notes, "UNIGRAM model") {
 		t.Errorf("notes %q", r.Notes)
+	}
+}
+
+// unigram_model.cc Model::Model refuses a piece score that is NaN or Inf.
+func TestSentencePieceUnigramNonFiniteScoreFails(t *testing.T) {
+	for name, bad := range map[string]float32{"NaN": float32(math.NaN()), "Inf": float32(math.Inf(1))} {
+		m := spUnigramModel()
+		m.Pieces[3].Score = bad
+		r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)})
+		if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-table-mismatch") {
+			t.Errorf("%s score: status %s findings %v, want FAIL tokenizer-table-mismatch", name, r.Status, r.Findings)
+		}
+	}
+	t.Run("finite scores and non-unigram models pass", func(t *testing.T) {
+		m := spUnigramModel()
+		m.Pieces[3].Score = 1.5
+		if r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)}); r.Status != checks.Pass {
+			t.Fatalf("finite score: status %s findings %v, want PASS", r.Status, r.Findings)
+		}
+		b := spBPEModel()
+		b.Pieces[0].Score = float32(math.NaN())
+		if r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(b)}); r.Status != checks.Pass {
+			t.Fatalf("BPE NaN score: status %s findings %v, want PASS", r.Status, r.Findings)
+		}
+	})
+}
+
+// Normalizer::DecodePrecompiledCharsMap rejects a malformed blob; the row is
+// NOT_TESTED rather than PASS when the charsmap cannot be read.
+func TestSentencePieceMalformedCharsmapNotTested(t *testing.T) {
+	cases := map[string][]byte{
+		"short header":      {0, 0, 0},
+		"zero trie size":    append([]byte{0, 0, 0, 0}, []byte("a\x00")...),
+		"unaligned trie":    append([]byte{0x01, 0x04, 0x00, 0x00}, make([]byte, 1026)...),
+		"trie exceeds blob": append([]byte{0x00, 0x08, 0x00, 0x00}, make([]byte, 1024)...),
+		"no trailing NUL":   append([]byte{0x00, 0x04, 0x00, 0x00}, append(make([]byte, 1024), []byte("abc")...)...),
+	}
+	for name, blob := range cases {
+		m := spUnigramModel()
+		m.Charsmap = blob
+		r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "charsmap") {
+			t.Errorf("%s: status %s (%s), want NOT_TESTED naming the charsmap", name, r.Status, r.Notes)
+		}
+	}
+	t.Run("denormalizer malformed blob", func(t *testing.T) {
+		m := spUnigramModel()
+		m.DenormalizerCharsmap = []byte{0, 0, 0, 0}
+		r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "denormalizer") {
+			t.Fatalf("status %s (%s), want NOT_TESTED naming the denormalizer", r.Status, r.Notes)
+		}
+	})
+}
+
+// sentencepiece's special ids are resolved against pieces that actually exist
+// with the UNKNOWN or CONTROL type; a normalizer target matching a default
+// special name the model lacks is not an injection.
+func TestSentencePieceMissingDefaultSpecialNamePasses(t *testing.T) {
+	m := tokentest.SPModel{
+		ModelType: 1,
+		Pieces: []tokentest.SPPiece{
+			{Piece: "<unk>", Type: 2},
+			{Piece: "▁hi"},
+		},
+		Charsmap: spCharsmap("input", "<s>"),
+	}
+	r := inspectDirBytes(t, map[string][]byte{"tokenizer.model": tokentest.SentencePiece(m)})
+	if r.Status != checks.Pass {
+		t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
 	}
 }
 

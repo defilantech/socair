@@ -47,12 +47,14 @@ func tekkenRequiresSpecials(version string) bool {
 }
 
 // tekkenConfig is the part of tekken.json's config this check reads.
+// Pattern, DefaultVocabSize, and DefaultNumSpecialTokens are pointers so a
+// missing field is distinguished from a zero value.
 type tekkenConfig struct {
-	Pattern                 string `json:"pattern"`
-	NumVocabTokens          int    `json:"num_vocab_tokens"`
-	DefaultVocabSize        int    `json:"default_vocab_size"`
-	DefaultNumSpecialTokens int    `json:"default_num_special_tokens"`
-	Version                 string `json:"version"`
+	Pattern                 *string `json:"pattern"`
+	NumVocabTokens          *int    `json:"num_vocab_tokens"`
+	DefaultVocabSize        *int    `json:"default_vocab_size"`
+	DefaultNumSpecialTokens *int    `json:"default_num_special_tokens"`
+	Version                 string  `json:"version"`
 }
 
 type tekkenVocabEntry struct {
@@ -110,6 +112,14 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		}
 		return out
 	}
+	if cfg.Pattern == nil {
+		r.Status, r.Notes = checks.NotTested, "tekken.json config has no pattern, so it is not a complete tekken tokenizer"
+		return out
+	}
+	if cfg.DefaultVocabSize == nil || cfg.DefaultNumSpecialTokens == nil {
+		r.Status, r.Notes = checks.NotTested, "tekken.json config has no default_vocab_size or default_num_special_tokens"
+		return out
+	}
 	vocabRaw, ok := fields["vocab"]
 	if !ok || isJSONNull(vocabRaw) {
 		r.Status, r.Notes = checks.NotTested, "tekken.json has no vocab list, so it is not a tekken tokenizer"
@@ -144,30 +154,47 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		}
 	}
 
-	nsp := cfg.DefaultNumSpecialTokens
-	inner := cfg.DefaultVocabSize - nsp
+	nsp := *cfg.DefaultNumSpecialTokens
+	inner := *cfg.DefaultVocabSize - nsp
 	if nsp < 0 {
 		fail("tokenizer-table-mismatch", fmt.Sprintf("default_num_special_tokens = %d", nsp), "a negative special-token count")
 	}
 	if inner < 0 {
-		fail("tokenizer-table-mismatch", fmt.Sprintf("default_vocab_size %d < default_num_special_tokens %d", cfg.DefaultVocabSize, nsp),
+		fail("tokenizer-table-mismatch", fmt.Sprintf("default_vocab_size %d < default_num_special_tokens %d", *cfg.DefaultVocabSize, nsp),
 			"the declared sizes leave no ordinary vocabulary")
 	} else if inner > len(vocab) {
-		fail("tokenizer-table-mismatch", fmt.Sprintf("default_vocab_size %d needs %d vocab entries but the file lists %d", cfg.DefaultVocabSize, inner, len(vocab)),
+		fail("tokenizer-table-mismatch", fmt.Sprintf("default_vocab_size %d needs %d vocab entries but the file lists %d", *cfg.DefaultVocabSize, inner, len(vocab)),
 			"mistral-common requires default_vocab_size <= len(vocab) + default_num_special_tokens")
 	}
 
+	// mistral-common's _reload_mergeable_ranks truncates vocab to
+	// inner_vocab_size before asserting each entry's rank, keys, and bytes, so
+	// entries beyond the effective vocabulary are not part of the tokenizer.
+	limit := inner
+	if limit < 0 || limit > len(vocab) {
+		limit = len(vocab)
+	}
 	decoded := make([][]byte, len(vocab))
-	seenRank := make(map[int]int, len(vocab))
-	seenBytes := make(map[string]int, len(vocab))
-	for i, rawEntry := range vocab {
+	seenRank := make(map[int]int, limit)
+	seenBytes := make(map[string]int, limit)
+	for i := 0; i < limit; i++ {
+		rawEntry := vocab[i]
+		var entry map[string]json.RawMessage
+		if err := pyjson.Unmarshal(rawEntry, &entry); err != nil {
+			fail("tokenizer-table-mismatch", fmt.Sprintf("vocab entry %d", i), "a vocab entry that is not a token object: "+err.Error())
+			continue
+		}
+		if len(entry) != 3 || entry["rank"] == nil || entry["token_bytes"] == nil || entry["token_str"] == nil {
+			fail("tokenizer-table-mismatch", fmt.Sprintf("vocab entry %d", i), "a vocab entry must have exactly rank, token_bytes, and token_str")
+			continue
+		}
 		var e tekkenVocabEntry
 		if err := pyjson.Unmarshal(rawEntry, &e); err != nil {
 			fail("tokenizer-table-mismatch", fmt.Sprintf("vocab entry %d", i), "a vocab entry that is not a token object: "+err.Error())
 			continue
 		}
 		if e.Rank == nil || e.TokenBytes == nil {
-			fail("tokenizer-table-mismatch", fmt.Sprintf("vocab entry %d", i), "a vocab entry without a rank or token_bytes")
+			fail("tokenizer-table-mismatch", fmt.Sprintf("vocab entry %d", i), "a vocab entry without an integer rank or string token_bytes")
 			continue
 		}
 		id := *e.Rank
@@ -192,13 +219,23 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 			if i < 256 && (len(b) != 1 || b[0] != byte(i)) {
 				fail("tokenizer-table-mismatch", fmt.Sprintf("vocab entry %d: token_bytes %q", i, excerpt(*e.TokenBytes)), "ranks 0..255 must decode to the single byte with that value")
 			}
+			if urlToken.MatchString(string(b)) {
+				addLead(checks.Finding{
+					Pattern: "tokenizer-url-token",
+					Span:    fmt.Sprintf("token %d bytes: %q", i, excerpt(string(b))),
+					Detail:  "a vocabulary token carries a URL with host:port, query, or path, a tokenizer-tampering indicator",
+				})
+			}
 		}
-		if e.TokenStr != nil && urlToken.MatchString(*e.TokenStr) {
-			addLead(checks.Finding{
-				Pattern: "tokenizer-url-token",
-				Span:    fmt.Sprintf("token %d: %q", i, excerpt(*e.TokenStr)),
-				Detail:  "a vocabulary token carries a URL with host:port, query, or path, a tokenizer-tampering indicator",
-			})
+		if e.TokenStr != nil {
+			text := *e.TokenStr
+			if urlToken.MatchString(text) && (decoded[i] == nil || text != string(decoded[i])) {
+				addLead(checks.Finding{
+					Pattern: "tokenizer-url-token",
+					Span:    fmt.Sprintf("token %d: %q", i, excerpt(text)),
+					Detail:  "a vocabulary token carries a URL with host:port, query, or path, a tokenizer-tampering indicator",
+				})
+			}
 		}
 	}
 
@@ -208,6 +245,10 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		if tekkenRequiresSpecials(cfg.Version) {
 			fail("tokenizer-table-mismatch", "special_tokens", fmt.Sprintf("version %s requires a special_tokens list; mistral-common refuses the file", cfg.Version))
 		} else {
+			if nsp >= 0 && len(tekkenDefaultSpecialTokens) > nsp {
+				fail("tokenizer-table-mismatch", fmt.Sprintf("default_num_special_tokens is %d", nsp),
+					fmt.Sprintf("the version's built-in special-token list holds %d tokens, more than default_num_special_tokens", len(tekkenDefaultSpecialTokens)))
+			}
 			for i, s := range tekkenDefaultSpecialTokens {
 				specialByID[i] = s
 			}
@@ -252,6 +293,10 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 			if _, dup := specialByID[id]; !dup {
 				specialByID[id] = text
 			}
+			if urlToken.MatchString(text) {
+				addLead(checks.Finding{Pattern: "tokenizer-url-token", Span: fmt.Sprintf("special token %d: %q", i, excerpt(text)),
+					Detail: "a special token carries a URL with host:port, query, or path, a tokenizer-tampering indicator"})
+			}
 			if hr, ok := hiddenTokenRune(text); ok {
 				addLead(checks.Finding{Pattern: "token-invisible-character", Span: fmt.Sprintf("special token %d: U+%04X", i, hr),
 					Detail: "zero-width or bidirectional control character hides text in a special token"})
@@ -276,30 +321,57 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		r.Notes = fmt.Sprintf("%d tokenizer inconsistenc(ies): %s. mistral-common asserts these tokenizer tables while loading a tekken file.", len(r.Findings), spans(firstN(r.Findings, 5)))
 		return out
 	}
+	if nsp+inner <= 0 {
+		r.Status, r.Notes = checks.NotTested, "tekken.json declares no effective vocabulary (default_vocab_size minus special tokens leaves no tokens)"
+		return out
+	}
+	if nsp > maxTableTokens || inner > maxTableTokens {
+		r.Status, r.Notes = checks.NotTested, fmt.Sprintf("tekken.json declares %d tokens, over the %d-token limit", nsp+inner, maxTableTokens)
+		return out
+	}
+	tokens := make([]string, nsp+inner)
+	specialIDs := make(map[int]bool, nsp)
+	for id := 0; id < nsp; id++ {
+		specialIDs[id] = true
+		if s, ok := specialByID[id]; ok {
+			tokens[id] = s
+		} else {
+			tokens[id] = fmt.Sprintf("<SPECIAL_%d>", id)
+		}
+	}
+	tableOK := true
+	for i := 0; i < inner; i++ {
+		if decoded[i] == nil {
+			tableOK = false
+			break
+		}
+		tokens[nsp+i] = string(decoded[i])
+	}
+	if !tableOK {
+		r.Status, r.Notes = checks.NotTested, "tekken.json has no decoded vocabulary table to inspect"
+		return out
+	}
+	out.Tokens = tokens
+	out.SpecialIDs = specialIDs
 
-	if nsp >= 0 && inner >= 0 && inner <= len(vocab) && nsp <= maxTableTokens && inner <= maxTableTokens {
-		tokens := make([]string, nsp+inner)
-		specialIDs := make(map[int]bool, nsp)
-		for id := 0; id < nsp; id++ {
-			specialIDs[id] = true
-			if s, ok := specialByID[id]; ok {
-				tokens[id] = s
-			} else {
-				tokens[id] = fmt.Sprintf("<SPECIAL_%d>", id)
-			}
+	full := make(map[int64]string, len(tokens))
+	contents := make(map[string]bool, len(tokens))
+	for id, tok := range tokens {
+		full[int64(id)] = tok
+		if tok != "" {
+			contents[tok] = true
 		}
-		ok := true
-		for i := 0; i < inner; i++ {
-			if decoded[i] == nil {
-				ok = false
-				break
-			}
-			tokens[nsp+i] = string(decoded[i])
-		}
-		if ok {
-			out.Tokens = tokens
-			out.SpecialIDs = specialIDs
-		}
+	}
+	mode := siblingConfigMode{strict: true, tokenizerConfigIDs: true}
+	if !specialPresent {
+		mode = siblingConfigMode{strict: false, opaqueIDs: nsp, tokenizerConfigIDs: true}
+	}
+	cfgLeads, cfgUnverified := checkSiblingConfigs(root, files, full, contents, int64(len(tokens)), nil, nil, map[string]bool{}, mode, fail)
+	leads = append(leads, cfgLeads...)
+	if len(r.Findings) > 0 {
+		r.Status = checks.Fail
+		r.Notes = fmt.Sprintf("%d tokenizer inconsistenc(ies): %s. mistral-common asserts these tokenizer tables while loading a tekken file.", len(r.Findings), spans(firstN(r.Findings, 5)))
+		return out
 	}
 
 	sort.SliceStable(leads, func(i, j int) bool { return leads[i].Span < leads[j].Span })
@@ -312,14 +384,18 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		}
 		return out
 	}
+	if cfgUnverified != "" {
+		r.Status, r.Notes = checks.NotTested, "tekken.json tokenizer tables agree, but sibling tokenizer config files cannot be fully checked against them: "+cfgUnverified
+		return out
+	}
 
 	r.Status = checks.Pass
 	if specialPresent {
-		r.Notes = fmt.Sprintf("tekken.json (sha256 %s, %s): %d vocab entries, %d special (%d control); ranks, token_bytes, declared sizes, and special tokens agree; no special token carries prose or instructions.",
-			out.Hash[:16], cfg.Version, len(vocab), len(specialRaw), controls)
+		r.Notes = fmt.Sprintf("tekken.json (sha256 %s, %s): %d ordinary tokens, %d special (%d control); ranks, token_bytes, declared sizes, and special tokens agree; no special token carries prose or instructions.",
+			out.Hash[:16], cfg.Version, inner, len(specialRaw), controls)
 	} else {
-		r.Notes = fmt.Sprintf("tekken.json (sha256 %s, %s): %d vocab entries, %d special ids from the version's built-in list; ranks, token_bytes, and declared sizes agree; no special token carries prose or instructions.",
-			out.Hash[:16], cfg.Version, len(vocab), nsp)
+		r.Notes = fmt.Sprintf("tekken.json (sha256 %s, %s): %d ordinary tokens, %d special ids from the version's built-in list; ranks, token_bytes, and declared sizes agree; no special token carries prose or instructions.",
+			out.Hash[:16], cfg.Version, inner, nsp)
 	}
 	return out
 }

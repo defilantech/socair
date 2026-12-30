@@ -1,6 +1,7 @@
 // Package tokenizer inspects the tokenizer a model ships: the vocabulary a
-// GGUF carries (InspectGGUF), or a model directory's Hugging Face tokenizer
-// files (InspectHF, in hf.go).
+// GGUF carries (InspectGGUF), or a model directory's tokenizer files
+// (InspectDir: tokenizer.json via InspectHF, else tekken.json, else
+// tokenizer.model).
 //
 // A tokenizer can be tampered with without touching the weights: a special
 // token id pointed outside the vocabulary, a token-type table that no longer

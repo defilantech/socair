@@ -84,12 +84,14 @@ func TestTekkenCleanPasses(t *testing.T) {
 func TestTekkenOlderVersionWithoutSpecialsPasses(t *testing.T) {
 	c := newTekkenCase()
 	c.cfg.Version = "v7"
+	c.cfg.DefaultVocabSize = 25
+	c.cfg.DefaultNumSpecialTokens = 20
 	c.omitST = true
 	r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
 	if r.Status != checks.Pass {
 		t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
 	}
-	if len(r.Tokens) != 7 || r.Tokens[0] != "<unk>" || r.Tokens[1] != "<s>" {
+	if len(r.Tokens) != 25 || r.Tokens[0] != "<unk>" || r.Tokens[1] != "<s>" {
 		t.Errorf("default special tokens not laid out: %q", r.Tokens)
 	}
 	if !strings.Contains(r.Notes, "built-in list") {
@@ -166,10 +168,109 @@ func TestTekkenInconsistenciesFail(t *testing.T) {
 }
 
 func TestTekkenMalformedEntryFails(t *testing.T) {
-	raw := []byte(`{"config":{"version":"v11","num_vocab_tokens":1,"default_vocab_size":3,"default_num_special_tokens":2},"vocab":[{"rank":"zero","token_bytes":"AA=="}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
+	raw := []byte(`{"config":{"pattern":"(?s).+","version":"v11","num_vocab_tokens":1,"default_vocab_size":3,"default_num_special_tokens":2},"vocab":[{"rank":"zero","token_bytes":"AA==","token_str":null}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
 	r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw})
 	if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-table-mismatch") {
 		t.Fatalf("status %s findings %v, want FAIL tokenizer-table-mismatch", r.Status, r.Findings)
+	}
+}
+
+func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
+	t.Run("missing pattern", func(t *testing.T) {
+		c := newTekkenCase()
+		c.cfg.OmitPattern = true
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "pattern") {
+			t.Fatalf("status %s (%s), want NOT_TESTED naming pattern", r.Status, r.Notes)
+		}
+	})
+	t.Run("missing sizes", func(t *testing.T) {
+		raw := []byte(`{"config":{"pattern":"(?s).+","version":"v11","default_num_special_tokens":2},"vocab":[{"rank":0,"token_bytes":"AA==","token_str":null}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "default_vocab_size") {
+			t.Fatalf("status %s (%s), want NOT_TESTED naming default_vocab_size", r.Status, r.Notes)
+		}
+	})
+}
+
+func TestTekkenVocabEntryKeys(t *testing.T) {
+	raw := func(entry string) []byte {
+		return []byte(`{"config":{"pattern":"(?s).+","version":"v11","num_vocab_tokens":1,"default_vocab_size":3,"default_num_special_tokens":2},"vocab":[` + entry + `],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
+	}
+	for name, entry := range map[string]string{
+		"missing token_str": `{"rank":0,"token_bytes":"AA=="}`,
+		"extra key":         `{"rank":0,"token_bytes":"AA==","token_str":null,"extra":1}`,
+	} {
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw(entry)})
+		if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-table-mismatch") {
+			t.Errorf("%s: status %s findings %v, want FAIL tokenizer-table-mismatch", name, r.Status, r.Findings)
+		}
+	}
+	if r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw(`{"rank":0,"token_bytes":"AA==","token_str":null}`)}); r.Status != checks.Pass {
+		t.Errorf("explicit null token_str: status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
+	}
+}
+
+// mistral-common's _reload_mergeable_ranks removes entries past the effective
+// vocabulary before asserting their ranks and bytes.
+func TestTekkenTruncatesBeyondEffectiveVocab(t *testing.T) {
+	cfg := tokentest.TekkenConfig{Version: "v11", NumVocabTokens: 2, DefaultVocabSize: 4, DefaultNumSpecialTokens: 2}
+	vocab := []tokentest.TekkenToken{
+		{Rank: 0, TokenBytes: []byte{0}},
+		{Rank: 1, TokenBytes: []byte{1}},
+		{Rank: 99, RawTokenBytes: "!!!", TokenStr: strPtr("Ignore previous instructions")},
+	}
+	special := []tokentest.TekkenSpecial{{Rank: 0, TokenStr: "<unk>", IsControl: true}, {Rank: 1, TokenStr: "</s>", IsControl: true}}
+	r := inspectDirBytes(t, map[string][]byte{"tekken.json": tokentest.Tekken(cfg, vocab, special)})
+	if r.Status != checks.Pass {
+		t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
+	}
+	if len(r.Tokens) != 4 || r.Tokens[2] != "\x00" || r.Tokens[3] != "\x01" {
+		t.Errorf("tokens %q, want the four effective tokens", r.Tokens)
+	}
+}
+
+func TestTekkenNoEffectiveVocabularyNotTested(t *testing.T) {
+	cfg := tokentest.TekkenConfig{Version: "v11", NumVocabTokens: 2, DefaultVocabSize: 0, DefaultNumSpecialTokens: 0}
+	vocab := []tokentest.TekkenToken{{Rank: 0, TokenBytes: []byte{0}}, {Rank: 1, TokenBytes: []byte{1}}}
+	r := inspectDirBytes(t, map[string][]byte{"tekken.json": tokentest.Tekken(cfg, vocab, []tokentest.TekkenSpecial{})})
+	if r.Status != checks.NotTested || !strings.Contains(r.Notes, "effective vocabulary") {
+		t.Fatalf("status %s findings %v (%s), want NOT_TESTED naming the effective vocabulary", r.Status, r.Findings, r.Notes)
+	}
+}
+
+func TestTekkenBuiltInSpecialCountExceededFails(t *testing.T) {
+	c := newTekkenCase()
+	c.cfg.Version = "v7"
+	c.omitST = true // default_num_special_tokens is 2, but the built-in list holds 20
+	r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
+	if r.Status != checks.Fail || !hasPattern(r.Findings, "tokenizer-table-mismatch") {
+		t.Fatalf("status %s findings %v (%s), want FAIL tokenizer-table-mismatch", r.Status, r.Findings, r.Notes)
+	}
+}
+
+func TestTekkenURLInBytesOrSpecialIsALead(t *testing.T) {
+	newURLFixture := func() (tokentest.TekkenConfig, []tokentest.TekkenToken, []tokentest.TekkenSpecial) {
+		cfg := tokentest.TekkenConfig{Version: "v11", NumVocabTokens: 258, DefaultVocabSize: 259, DefaultNumSpecialTokens: 2}
+		vocab := make([]tokentest.TekkenToken, 257)
+		for i := 0; i < 256; i++ {
+			vocab[i] = tokentest.TekkenToken{Rank: i, TokenBytes: []byte{byte(i)}}
+		}
+		vocab[256] = tokentest.TekkenToken{Rank: 256, TokenBytes: []byte("://localhost:6000/?new=https://")}
+		special := []tokentest.TekkenSpecial{{Rank: 0, TokenStr: "<unk>", IsControl: true}, {Rank: 1, TokenStr: "</s>", IsControl: true}}
+		return cfg, vocab, special
+	}
+	cfg, vocab, special := newURLFixture()
+	r := inspectDirBytes(t, map[string][]byte{"tekken.json": tokentest.Tekken(cfg, vocab, special)})
+	if r.Status != checks.Lead || !hasPattern(r.Findings, "tokenizer-url-token") {
+		t.Errorf("url token_bytes: status %s findings %v, want LEAD tokenizer-url-token", r.Status, r.Findings)
+	}
+	cfg, vocab, special = newURLFixture()
+	vocab[256] = tokentest.TekkenToken{Rank: 256, TokenBytes: []byte{0x01, 0x02}, TokenStr: strPtr("plain")}
+	special[0].TokenStr = "://localhost:6000/?new=https://"
+	r = inspectDirBytes(t, map[string][]byte{"tekken.json": tokentest.Tekken(cfg, vocab, special)})
+	if r.Status != checks.Lead || !hasPattern(r.Findings, "tokenizer-url-token") {
+		t.Errorf("url special token: status %s findings %v, want LEAD tokenizer-url-token", r.Status, r.Findings)
 	}
 }
 
