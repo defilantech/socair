@@ -21,6 +21,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/defilantech/socair/internal/checks/provenance"
@@ -65,11 +68,69 @@ func PullRepo(ctx context.Context, s *Store, repo, revision, wantDigest string, 
 	return PullRepoSelected(ctx, s, repo, revision, wantDigest, Selection{}, pol)
 }
 
+// DefaultPullConcurrency is how many files a whole-repo pull downloads at
+// once unless --concurrency or SOCAIR_PULL_CONCURRENCY sets another count.
+const DefaultPullConcurrency = 4
+
+// DefaultPullProgressInterval is how often a whole-repo pull reports
+// progress when PullOptions.Progress is set.
+const DefaultPullProgressInterval = 10 * time.Second
+
+// PullProgress is a snapshot of a whole-repo pull: files verified out of
+// those listed, and bytes received out of those the listing named.
+type PullProgress struct {
+	FilesDone  int
+	FilesTotal int
+	BytesDone  int64
+	BytesTotal int64
+}
+
+// PullOptions configures a whole-repo pull beyond its file selection and
+// egress policy.
+type PullOptions struct {
+	// Concurrency is how many files are fetched at once. Zero uses
+	// SOCAIR_PULL_CONCURRENCY when it names a positive integer, else
+	// DefaultPullConcurrency. One fetches files one at a time in listing
+	// order. The staged tree, manifest digest, provenance manifest, and log
+	// entry are the same for any concurrency.
+	Concurrency int
+	// Progress, when not nil, receives a snapshot every ProgressInterval
+	// while a multi-file pull downloads. A nil Progress reports nothing.
+	Progress func(PullProgress)
+	// ProgressInterval is how often Progress receives a snapshot. Zero
+	// uses DefaultPullProgressInterval.
+	ProgressInterval time.Duration
+}
+
+// concurrency is the number of files a whole-repo pull fetches at once: the
+// option when positive, else SOCAIR_PULL_CONCURRENCY when it names a
+// positive integer, else DefaultPullConcurrency. An invalid value falls back
+// to the default, as an invalid SOCAIR_PULL_TIMEOUT does.
+func (o PullOptions) concurrency() int {
+	if o.Concurrency > 0 {
+		return o.Concurrency
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SOCAIR_PULL_CONCURRENCY"))); err == nil && n > 0 {
+		return n
+	}
+	return DefaultPullConcurrency
+}
+
 // PullRepoSelected is PullRepo carrying only the files sel keeps. The left-out
 // files are never fetched; the staged tree, its manifest digest, and so the
 // attestation subject are the kept files alone, and the provenance manifest
 // and the log name every file left out.
 func PullRepoSelected(ctx context.Context, s *Store, repo, revision, wantDigest string, sel Selection, pol EgressPolicy) (Event, string, error) {
+	return PullRepoSelectedWith(ctx, s, repo, revision, wantDigest, sel, pol, PullOptions{})
+}
+
+// PullRepoSelectedWith is PullRepoSelected with options. Files are fetched
+// opts.concurrency() at a time through pol, hashed while written, and
+// verified against the hub's own hash and size. On the first failure the
+// shared pull context is canceled so in-flight downloads stop promptly, and
+// the refusal names the lowest-index genuine failure: a cancellation another
+// worker saw because of it is never reported instead.
+func PullRepoSelectedWith(ctx context.Context, s *Store, repo, revision, wantDigest string, sel Selection, pol EgressPolicy, opts PullOptions) (Event, string, error) {
 	refuse := func(err error) (Event, string, error) {
 		e := Event{Action: ActionPull, Outcome: OutcomeRefused, Repo: repo, SHA256: normalizeSHA(wantDigest), Detail: err.Error()}
 		if s != nil {
@@ -178,15 +239,43 @@ func PullRepoSelected(ctx context.Context, s *Store, repo, revision, wantDigest 
 	defer removeTree(work)
 	tree := filepath.Join(work, name)
 
+	var meter *pullMeter
+	if opts.Progress != nil && len(entries) > 1 {
+		meter = &pullMeter{}
+		meter.filesTotal.Store(int64(len(entries)))
+		meter.bytesTotal.Store(need)
+		interval := opts.ProgressInterval
+		if interval <= 0 {
+			interval = DefaultPullProgressInterval
+		}
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-t.C:
+					opts.Progress(meter.snapshot())
+				case <-stop:
+					return
+				}
+			}
+		}()
+		defer func() {
+			close(stop)
+			<-done
+		}()
+	}
+	sums, err := fetchEntries(ctx, client, pol, endpoint, repo, commit, tree, entries, opts.concurrency(), meter)
+	if err != nil {
+		return fail(err.Error())
+	}
 	files := make([]modeldir.File, 0, len(entries))
 	var total int64
-	for _, e := range entries {
-		src := endpoint + "/" + repo + "/resolve/" + commit + "/" + escapePath(e.Path)
-		sum, err := fetchVerified(ctx, client, pol, src, filepath.Join(tree, filepath.FromSlash(e.Path)), e)
-		if err != nil {
-			return fail(e.Path + ": " + err.Error())
-		}
-		files = append(files, modeldir.File{Path: e.Path, SHA256: sum, Size: e.Size})
+	for i, e := range entries {
+		files = append(files, modeldir.File{Path: e.Path, SHA256: sums[i], Size: e.Size})
 		total += e.Size
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -408,10 +497,228 @@ func escapePath(p string) string {
 	return strings.Join(segs, "/")
 }
 
+// pullMeter counts a whole-repo pull's progress: files verified, files
+// listed, bytes received, and bytes listed.
+type pullMeter struct {
+	filesDone, filesTotal, bytesDone, bytesTotal atomic.Int64
+}
+
+func (m *pullMeter) snapshot() PullProgress {
+	return PullProgress{
+		FilesDone:  int(m.filesDone.Load()),
+		FilesTotal: int(m.filesTotal.Load()),
+		BytesDone:  m.bytesDone.Load(),
+		BytesTotal: m.bytesTotal.Load(),
+	}
+}
+
+// countingReader adds every byte read to n.
+type countingReader struct {
+	r io.Reader
+	n *atomic.Int64
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
+
+// canceledByPull marks an error from a request whose shared pull context was
+// canceled, so error selection attributes the failure to that cancellation
+// rather than to this request. Its message is the wrapped error's.
+type canceledByPull struct{ err error }
+
+func (c canceledByPull) Error() string { return c.err.Error() }
+func (c canceledByPull) Unwrap() error { return c.err }
+func (c canceledByPull) Is(target error) bool {
+	return target == context.Canceled || errors.Is(c.err, target)
+}
+
+// fetchErrorHookKey carries a test hook that runs after a download error
+// surfaces and before it is classified.
+type fetchErrorHookKey struct{}
+
+// runFetchErrorHook lets a test hold a surfaced download error before it is
+// classified, so a test can order a sibling's shared cancellation around it.
+func runFetchErrorHook(ctx context.Context) {
+	if f, ok := ctx.Value(fetchErrorHookKey{}).(func(context.Context)); ok && f != nil {
+		f(ctx)
+	}
+}
+
+// fetchError classifies a download error. A stall whose timer fired while
+// the shared pull context was live is this request's own failure, even if
+// another worker cancels the shared context before the error is classified.
+// An error that is a cancellation, or a stall whose timer fired only after
+// the shared context was canceled, is attributed to that cancellation so
+// error selection reports the failure that actually stopped the pull.
+func fetchError(shared context.Context, stalled, stalledFirst bool, budget time.Duration, err error) error {
+	if stalled {
+		if stalledFirst || shared.Err() == nil {
+			return fmt.Errorf("download stalled for longer than the %s stall budget", budget)
+		}
+		return canceledByPull{err: err}
+	}
+	if shared.Err() != nil && errors.Is(err, context.Canceled) {
+		return canceledByPull{err: err}
+	}
+	return err
+}
+
+// stallDecisionHookKey carries a test hook that runs after the stall timer
+// has snapshotted shared liveness and before it publishes the stall state.
+type stallDecisionHookKey struct{}
+
+// pullStallReader cancels the request when no bytes arrive for the budget.
+// One mutex serializes the timer decision with classification: the timer
+// snapshots shared liveness and publishes both facts in one state before
+// canceling the request, and the first decision wins over any later callback.
+type pullStallReader struct {
+	r      io.Reader
+	budget time.Duration
+	timer  *time.Timer
+	shared context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	state   int32 // 0 none, 1 stalled while shared was live, 2 stalled after cancel
+	decided bool
+	stopped bool
+}
+
+func newPullStallReader(r io.Reader, budget time.Duration, shared context.Context, cancel context.CancelFunc) *pullStallReader {
+	s := &pullStallReader{r: r, budget: budget, shared: shared, cancel: cancel}
+	s.timer = time.AfterFunc(budget, s.fire)
+	return s
+}
+
+// fire is the timer callback. It holds mu while deciding and publishing the
+// stall state, so a classification cannot observe a stall with its liveness
+// unsettled, and a shared cancellation cannot let classification pass while
+// the decision is pending. Later callbacks cannot overwrite the first
+// decision.
+func (s *pullStallReader) fire() {
+	s.mu.Lock()
+	if s.stopped || s.decided {
+		s.mu.Unlock()
+		return
+	}
+	st := int32(1)
+	if s.shared.Err() != nil {
+		st = 2
+	}
+	if f, ok := s.shared.Value(stallDecisionHookKey{}).(func(context.Context)); ok && f != nil {
+		f(s.shared)
+	}
+	s.state = st
+	s.decided = true
+	s.mu.Unlock()
+	s.cancel()
+}
+
+func (s *pullStallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	s.mu.Lock()
+	if err != nil {
+		s.timer.Stop()
+	} else if n > 0 && !s.decided && !s.stopped {
+		s.timer.Reset(s.budget)
+	}
+	s.mu.Unlock()
+	return n, err
+}
+
+func (s *pullStallReader) stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.timer.Stop()
+	s.mu.Unlock()
+}
+
+// snapshot returns the decided stall state in one consistent read.
+func (s *pullStallReader) snapshot() (stalled, stalledFirst bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.state {
+	case 1:
+		return true, true
+	case 2:
+		return true, false
+	}
+	return false, false
+}
+
+// fetchEntries downloads every listed entry into tree, at most workers files
+// at once, and returns each file's SHA-256 by entry index. On the first
+// failure it cancels the shared context so in-flight downloads stop promptly,
+// and returns the error for the lowest entry index that failed on its own: a
+// cancellation caused by another worker's failure is not reported instead.
+// meter, when not nil, counts files verified as they finish and bytes received
+// as they are read.
+func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, endpoint, repo, commit, tree string, entries []treeEntry, workers int, meter *pullMeter) ([]string, error) {
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(entries) {
+		workers = len(entries)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var received *atomic.Int64
+	if meter != nil {
+		received = &meter.bytesDone
+	}
+	sums := make([]string, len(entries))
+	errs := make([]error, len(entries))
+	var next atomic.Int64
+	var trigger sync.Once
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(entries) {
+					return
+				}
+				e := entries[i]
+				src := endpoint + "/" + repo + "/resolve/" + commit + "/" + escapePath(e.Path)
+				sum, err := fetchVerified(ctx, client, pol, src, filepath.Join(tree, filepath.FromSlash(e.Path)), e, received)
+				if err != nil {
+					errs[i] = err
+					trigger.Do(cancel)
+					return
+				}
+				sums[i] = sum
+				if meter != nil {
+					meter.filesDone.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("%s: %w", entries[i].Path, err)
+		}
+	}
+	for i, err := range errs {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", entries[i].Path, err)
+		}
+	}
+	return sums, nil
+}
+
 // fetchVerified downloads one file to dst, hashing while writing, and keeps
 // it only if its size and hash are the ones the hub listed. It returns the
-// SHA-256 of the content.
-func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, src, dst string, e treeEntry) (string, error) {
+// SHA-256 of the content. received, when not nil, counts bytes as they are
+// read from the response body.
+func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, src, dst string, e treeEntry, received *atomic.Int64) (string, error) {
 	if host, ok := pol.allows(src); !ok {
 		return "", fmt.Errorf("egress to %q is denied by policy", host)
 	}
@@ -432,7 +739,7 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 	if resp.StatusCode != http.StatusOK {
 		return "", pol.statusError("the hub", resp.StatusCode, src)
 	}
-	body := newStallReader(io.LimitReader(resp.Body, e.Size+1), pol.Timeout, cancel)
+	body := newPullStallReader(io.LimitReader(resp.Body, e.Size+1), pol.Timeout, ctx, cancel)
 	defer body.stop()
 
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -447,15 +754,18 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 		io.WriteString(blob, "blob "+strconv.FormatInt(e.Size, 10)+"\x00")
 		writers = append(writers, blob)
 	}
-	n, err := io.Copy(io.MultiWriter(writers...), body)
+	var from io.Reader = body
+	if received != nil {
+		from = countingReader{r: body, n: received}
+	}
+	n, err := io.Copy(io.MultiWriter(writers...), from)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		if body.stalled() {
-			return "", fmt.Errorf("download stalled for longer than the %s stall budget", pol.Timeout)
-		}
-		return "", err
+		runFetchErrorHook(ctx)
+		stalled, stalledFirst := body.snapshot()
+		return "", fetchError(ctx, stalled, stalledFirst, pol.Timeout, err)
 	}
 	if n != e.Size {
 		return "", fmt.Errorf("the hub listed %d bytes but served %d", e.Size, n)

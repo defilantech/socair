@@ -66,7 +66,7 @@ ignore `SOCAIR_STORE`.
 socair airlock init [<store>]
 socair airlock pull   --repo <org/name> --file <name> --sha256 <hash> [--revision main]
 socair airlock pull   --repo <org/name> (--revision <commit> | --sha256 <manifest digest>)
-                      [--include <glob>]... [--exclude <glob>]...
+                      [--include <glob>]... [--exclude <glob>]... [--concurrency <n>]
 socair airlock ingest --local <file or directory> [--scan]
 socair airlock ingest --cache --repo <org/name> [--file <name>] [--revision main] [--scan]
 socair airlock ingest --ollama <name:tag> [--ollama-dir <path>] [--scan]
@@ -116,6 +116,16 @@ Every command also takes `--store <path>`.
   request, including each page of the file list, goes through the egress
   policy. The tree lands at `incoming/<digest>/<name>/` with a provenance
   manifest bound to the digest; the command prints the scan invocation.
+  Files are fetched concurrently, four at a time by default; `--concurrency
+  <n>` or `SOCAIR_PULL_CONCURRENCY` sets how many files are in flight at
+  once, and `1` fetches them one at a time in listing order. Every file is
+  still hashed while written and verified against the hub's hash and size; a
+  failure cancels the other downloads and refuses the whole pull, staging
+  nothing. For a successful pull, the staged tree, manifest digest,
+  provenance manifest, and log entry do not depend on the concurrency. While
+  a multi-file pull runs, the CLI prints a progress line to stderr every ten
+  seconds: files verified out of those listed, and bytes received out of the
+  listing's total.
 - The hashes a pull checks against come from the hub: the listing, for a repo
   pull, and for a single file the `--sha256` you copy from the hub's file
   page. They catch a corrupted or substituted transfer, the CDN included. They
@@ -289,6 +299,9 @@ Environment:
 - `SOCAIR_EGRESS_ALLOW`: comma-separated extra hosts, such as a mirror's
   redirect targets. A leading dot matches subdomains.
 - `SOCAIR_PULL_TIMEOUT`: stall budget, a Go duration such as `30s`.
+- `SOCAIR_PULL_CONCURRENCY`: how many files a whole-repo pull fetches at
+  once; a positive integer, default 4. `--concurrency` overrides it. A
+  value that is not a positive integer falls back to 4.
 - `HF_TOKEN`: a Hugging Face access token, for gated and private repos.
 - `SOCAIR_ROOM_CHECK`: `off` skips the free-space check before large copies.
 - `SOCAIR_SCAN_TMP`: where a scan writes its snapshot, a full copy of the
