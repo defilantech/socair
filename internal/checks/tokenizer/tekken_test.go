@@ -185,7 +185,7 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 		}
 	})
 	t.Run("invalid pattern", func(t *testing.T) {
-		for _, pattern := range []string{"[", "(?=a)*", "(?<=a)*", "(?=a)(?i)*", `\0`} {
+		for _, pattern := range []string{"[", "(?=a)*", "(?<=a)*", "(?=a)(?i)*", `\0`, "(?=a){,3}", "(?=a){,}", "(?=a)(?i:)*"} {
 			c := newTekkenCase()
 			c.cfg.Pattern = pattern
 			r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
@@ -197,6 +197,14 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 	t.Run("literal brace after lookaround", func(t *testing.T) {
 		c := newTekkenCase()
 		c.cfg.Pattern = "(?=a){foo}"
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
+		if r.Status != checks.Pass {
+			t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
+		}
+	})
+	t.Run("omitted lower bound outside lookaround", func(t *testing.T) {
+		c := newTekkenCase()
+		c.cfg.Pattern = "a{,3}"
 		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
 		if r.Status != checks.Pass {
 			t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)

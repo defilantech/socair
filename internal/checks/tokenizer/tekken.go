@@ -468,6 +468,12 @@ func tekkenPatternValid(pattern string) bool {
 				nonRepeatable = true
 				continue
 			}
+			if n := tekkenEmptyFlagGroupLen(pattern[i:]); n > 0 {
+				b.WriteString(pattern[i : i+n])
+				i += n
+				nonRepeatable = true
+				continue
+			}
 			groupNonRepeatable := false
 			if i+2 < len(pattern) && pattern[i+1] == '?' {
 				if i+3 < len(pattern) && pattern[i+2] == '<' && (pattern[i+3] == '=' || pattern[i+3] == '!') {
@@ -545,13 +551,39 @@ func tekkenFlagDirectiveLen(s string) int {
 	return 0
 }
 
+// tekkenEmptyFlagGroupLen returns the length of an empty flag group such as
+// (?i:) at the start of s, or 0.
+func tekkenEmptyFlagGroupLen(s string) int {
+	if len(s) < 5 || s[0] != '(' || s[1] != '?' {
+		return 0
+	}
+	j := 2
+	for j < len(s) && strings.ContainsRune("imsxUu-", rune(s[j])) {
+		j++
+	}
+	if j > 2 && j+1 < len(s) && s[j] == ':' && s[j+1] == ')' {
+		return j + 2
+	}
+	return 0
+}
+
 // tekkenRepeatLen returns the length of a valid counted repetition such as
-// {3}, {3,}, or {3,5} at s[i], or 0.
+// {3}, {3,}, {3,5}, {,3}, or {,} at s[i], or 0.
 func tekkenRepeatLen(s string, i int) int {
 	if i >= len(s) || s[i] != '{' {
 		return 0
 	}
 	j := i + 1
+	if j < len(s) && s[j] == ',' {
+		j++
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		if j < len(s) && s[j] == '}' {
+			return j - i + 1
+		}
+		return 0
+	}
 	start := j
 	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 		j++
