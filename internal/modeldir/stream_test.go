@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -105,8 +106,12 @@ func TestCopyAndRemoveFile(t *testing.T) {
 		t.Fatalf("sha %s size %d, want %s %d", sha, size, hexDigest(body), len(body))
 	}
 	p := filepath.Join(root, "model.safetensors")
-	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o400 {
-		t.Fatalf("copy %v perm %o, want read-only", err, fi.Mode().Perm())
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm&0o222 != 0 || (runtime.GOOS != "windows" && perm != 0o400) {
+		t.Fatalf("copy perm %o, want read-only", perm)
 	}
 	if err := RemoveFile(root, "model.safetensors"); err != nil {
 		t.Fatal(err)

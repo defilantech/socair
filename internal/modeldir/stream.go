@@ -25,6 +25,21 @@ type Plan struct {
 	identities map[string]os.FileInfo
 }
 
+// statPlanned opens and stats src so Windows loads the file ID eagerly while
+// the file is still at its planned path, making os.SameFile detect replacement.
+func statPlanned(src string) (os.FileInfo, error) {
+	f, err := os.Open(src)
+	if err != nil {
+		return os.Stat(src)
+	}
+	st, err := f.Stat()
+	_ = f.Close()
+	if err != nil {
+		return os.Stat(src)
+	}
+	return st, nil
+}
+
 // PlanDir walks dir without reading any file.
 func PlanDir(dir string) (*Plan, error) {
 	if err := isDir(dir); err != nil {
@@ -32,7 +47,7 @@ func PlanDir(dir string) (*Plan, error) {
 	}
 	ids := map[string]os.FileInfo{}
 	order, excluded, err := walkOrder(dir, func(src, rel string) (string, int64, error) {
-		st, err := os.Stat(src)
+		st, err := statPlanned(src)
 		if err != nil {
 			return "", 0, err
 		}
