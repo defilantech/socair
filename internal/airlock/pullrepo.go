@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/defilantech/socair/internal/checks/provenance"
@@ -71,6 +72,19 @@ func PullRepo(ctx context.Context, s *Store, repo, revision, wantDigest string, 
 // once unless --concurrency or SOCAIR_PULL_CONCURRENCY sets another count.
 const DefaultPullConcurrency = 4
 
+// DefaultPullProgressInterval is how often a whole-repo pull reports
+// progress when PullOptions.Progress is set.
+const DefaultPullProgressInterval = 10 * time.Second
+
+// PullProgress is a snapshot of a whole-repo pull: files verified out of
+// those listed, and bytes received out of those the listing named.
+type PullProgress struct {
+	FilesDone  int
+	FilesTotal int
+	BytesDone  int64
+	BytesTotal int64
+}
+
 // PullOptions configures a whole-repo pull beyond its file selection and
 // egress policy.
 type PullOptions struct {
@@ -80,6 +94,12 @@ type PullOptions struct {
 	// order. The staged tree, manifest digest, provenance manifest, and log
 	// entry are the same for any concurrency.
 	Concurrency int
+	// Progress, when not nil, receives a snapshot every ProgressInterval
+	// while a multi-file pull downloads. A nil Progress reports nothing.
+	Progress func(PullProgress)
+	// ProgressInterval is how often Progress receives a snapshot. Zero
+	// uses DefaultPullProgressInterval.
+	ProgressInterval time.Duration
 }
 
 // concurrency is the number of files a whole-repo pull fetches at once: the
@@ -219,7 +239,36 @@ func PullRepoSelectedWith(ctx context.Context, s *Store, repo, revision, wantDig
 	defer removeTree(work)
 	tree := filepath.Join(work, name)
 
-	sums, err := fetchEntries(ctx, client, pol, endpoint, repo, commit, tree, entries, opts.concurrency())
+	var meter *pullMeter
+	if opts.Progress != nil && len(entries) > 1 {
+		meter = &pullMeter{}
+		meter.filesTotal.Store(int64(len(entries)))
+		meter.bytesTotal.Store(need)
+		interval := opts.ProgressInterval
+		if interval <= 0 {
+			interval = DefaultPullProgressInterval
+		}
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-t.C:
+					opts.Progress(meter.snapshot())
+				case <-stop:
+					return
+				}
+			}
+		}()
+		defer func() {
+			close(stop)
+			<-done
+		}()
+	}
+	sums, err := fetchEntries(ctx, client, pol, endpoint, repo, commit, tree, entries, opts.concurrency(), meter)
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -448,12 +497,43 @@ func escapePath(p string) string {
 	return strings.Join(segs, "/")
 }
 
+// pullMeter counts a whole-repo pull's progress: files verified, files
+// listed, bytes received, and bytes listed.
+type pullMeter struct {
+	filesDone, filesTotal, bytesDone, bytesTotal atomic.Int64
+}
+
+func (m *pullMeter) snapshot() PullProgress {
+	return PullProgress{
+		FilesDone:  int(m.filesDone.Load()),
+		FilesTotal: int(m.filesTotal.Load()),
+		BytesDone:  m.bytesDone.Load(),
+		BytesTotal: m.bytesTotal.Load(),
+	}
+}
+
+// countingReader adds every byte read to n.
+type countingReader struct {
+	r io.Reader
+	n *atomic.Int64
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
+
 // fetchEntries downloads every listed entry into tree, at most workers files
 // at once, and returns each file's SHA-256 by entry index. On the first
 // failure it cancels the shared context so in-flight downloads stop promptly,
 // and returns the error for the lowest entry index that failed on its own: a
 // cancellation caused by another worker's failure is not reported instead.
-func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, endpoint, repo, commit, tree string, entries []treeEntry, workers int) ([]string, error) {
+// meter, when not nil, counts files verified as they finish and bytes received
+// as they are read.
+func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, endpoint, repo, commit, tree string, entries []treeEntry, workers int, meter *pullMeter) ([]string, error) {
 	if workers < 1 {
 		workers = 1
 	}
@@ -462,6 +542,10 @@ func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, en
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var received *atomic.Int64
+	if meter != nil {
+		received = &meter.bytesDone
+	}
 	sums := make([]string, len(entries))
 	errs := make([]error, len(entries))
 	var next atomic.Int64
@@ -478,13 +562,16 @@ func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, en
 				}
 				e := entries[i]
 				src := endpoint + "/" + repo + "/resolve/" + commit + "/" + escapePath(e.Path)
-				sum, err := fetchVerified(ctx, client, pol, src, filepath.Join(tree, filepath.FromSlash(e.Path)), e)
+				sum, err := fetchVerified(ctx, client, pol, src, filepath.Join(tree, filepath.FromSlash(e.Path)), e, received)
 				if err != nil {
 					errs[i] = err
 					trigger.Do(cancel)
 					return
 				}
 				sums[i] = sum
+				if meter != nil {
+					meter.filesDone.Add(1)
+				}
 			}
 		}()
 	}
@@ -504,8 +591,9 @@ func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, en
 
 // fetchVerified downloads one file to dst, hashing while writing, and keeps
 // it only if its size and hash are the ones the hub listed. It returns the
-// SHA-256 of the content.
-func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, src, dst string, e treeEntry) (string, error) {
+// SHA-256 of the content. received, when not nil, counts bytes as they are
+// read from the response body.
+func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, src, dst string, e treeEntry, received *atomic.Int64) (string, error) {
 	if host, ok := pol.allows(src); !ok {
 		return "", fmt.Errorf("egress to %q is denied by policy", host)
 	}
@@ -541,7 +629,11 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 		io.WriteString(blob, "blob "+strconv.FormatInt(e.Size, 10)+"\x00")
 		writers = append(writers, blob)
 	}
-	n, err := io.Copy(io.MultiWriter(writers...), body)
+	var from io.Reader = body
+	if received != nil {
+		from = countingReader{r: body, n: received}
+	}
+	n, err := io.Copy(io.MultiWriter(writers...), from)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}

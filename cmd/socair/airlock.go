@@ -103,6 +103,9 @@ func airlockPull(args []string) error {
 		return err
 	}
 	if file == "" {
+		opts.Progress = func(p airlock.PullProgress) {
+			fmt.Fprintln(os.Stderr, pullProgressLine(p))
+		}
 		ev, staged, err := airlock.PullRepoSelectedWith(context.Background(), s, repo, fs.val("revision"), sha, sel, airlock.DefaultEgressPolicy(), opts)
 		if err != nil {
 			return err
@@ -121,6 +124,12 @@ func airlockPull(args []string) error {
 	}
 	fmt.Printf("pulled %s from %s at %s\nstaged at %s\n%s", ev.SHA256, repo, revOrMain(fs), dst, scanHint(dst))
 	return nil
+}
+
+// pullProgressLine is one stderr progress line for a whole-repo pull:
+// counts only, never paths or values from the artifact.
+func pullProgressLine(p airlock.PullProgress) string {
+	return fmt.Sprintf("airlock pull: %d/%d files, %d/%d bytes", p.FilesDone, p.FilesTotal, p.BytesDone, p.BytesTotal)
 }
 
 // pullOptions parses the whole-repo pull's execution options. The flag wins

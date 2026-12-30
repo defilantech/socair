@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/defilantech/socair/internal/airlock"
 )
 
 // A single-file pull printed where it staged the file but not how to scan it
@@ -63,5 +65,15 @@ func TestPullOptionsParsesConcurrency(t *testing.T) {
 		if _, err := pullOptions(parseFlags(c.args), c.file); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want an error containing %q, got %v", c.name, c.want, err)
 		}
+	}
+}
+
+// pullProgressLine prints counts only: files verified and bytes received
+// out of the listing's totals.
+func TestPullProgressLine(t *testing.T) {
+	got := pullProgressLine(airlock.PullProgress{FilesDone: 3, FilesTotal: 53, BytesDone: 123456789, BytesTotal: 566935683072})
+	want := "airlock pull: 3/53 files, 123456789/566935683072 bytes"
+	if got != want {
+		t.Fatalf("pullProgressLine = %q, want %q", got, want)
 	}
 }
