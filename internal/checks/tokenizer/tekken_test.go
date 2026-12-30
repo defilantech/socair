@@ -184,6 +184,14 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 			t.Fatalf("status %s (%s), want NOT_TESTED naming pattern", r.Status, r.Notes)
 		}
 	})
+	t.Run("invalid pattern", func(t *testing.T) {
+		c := newTekkenCase()
+		c.cfg.Pattern = "["
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "pattern") {
+			t.Fatalf("status %s findings %v (%s), want NOT_TESTED naming pattern", r.Status, r.Findings, r.Notes)
+		}
+	})
 	t.Run("missing sizes", func(t *testing.T) {
 		raw := []byte(`{"config":{"pattern":"(?s).+","version":"v11","default_num_special_tokens":2},"vocab":[{"rank":0,"token_bytes":"AA==","token_str":null}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
 		r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw})

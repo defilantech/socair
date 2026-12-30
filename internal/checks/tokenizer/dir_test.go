@@ -74,6 +74,8 @@ func TestInspectDirValidatesSiblingConfigs(t *testing.T) {
 	}{
 		{"tekken null tokenizer_config", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`null`)}},
 		{"tokenizer.model null config", map[string][]byte{"tokenizer.model": sp, "config.json": []byte(`null`)}},
+		{"tekken null decoder", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":null}`)}},
+		{"tokenizer.model null decoder", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":null}`)}},
 		{"tekken decoder non-object entry", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":"not-an-object"}}`)}},
 		{"tekken decoder non-string content", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":{"content":5,"special":true}}}`)}},
 		{"tokenizer.model decoder non-bool special", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":{"content":"<unk>","special":"yes"}}}`)}},
@@ -81,6 +83,17 @@ func TestInspectDirValidatesSiblingConfigs(t *testing.T) {
 	} {
 		if r := inspectDirBytes(t, tc.files); r.Status != checks.NotTested || !strings.Contains(r.Notes, "cannot be fully checked") {
 			t.Errorf("%s: status %s findings %v (%s), want NOT_TESTED naming the unverified config", tc.name, r.Status, r.Findings, r.Notes)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"tekken decoder omitted special", map[string][]byte{"tekken.json": tk, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":{"content":"<unk>"}}}`)}},
+		{"tokenizer.model decoder omitted special", map[string][]byte{"tokenizer.model": sp, "tokenizer_config.json": []byte(`{"added_tokens_decoder":{"0":{"content":"<unk>"}}}`)}},
+	} {
+		if r := inspectDirBytes(t, tc.files); r.Status != checks.Pass {
+			t.Errorf("%s: status %s findings %v (%s), want PASS", tc.name, r.Status, r.Findings, r.Notes)
 		}
 	}
 	for _, tc := range []struct {

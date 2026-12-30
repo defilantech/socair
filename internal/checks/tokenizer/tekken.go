@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -114,6 +115,10 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 	}
 	if cfg.Pattern == nil {
 		r.Status, r.Notes = checks.NotTested, "tekken.json config has no pattern, so it is not a complete tekken tokenizer"
+		return out
+	}
+	if !tekkenPatternValid(*cfg.Pattern) {
+		r.Status, r.Notes = checks.NotTested, "tekken.json config.pattern is not a valid regular expression"
 		return out
 	}
 	if cfg.DefaultVocabSize == nil || cfg.DefaultNumSpecialTokens == nil {
@@ -403,4 +408,63 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 func isJSONNull(raw json.RawMessage) bool {
 	t := bytes.TrimSpace(raw)
 	return len(t) == 0 || string(t) == "null"
+}
+
+// tekkenPatternValid reports whether a tekken config.pattern compiles as a
+// regex after mapping fancy-regex lookaround groups to non-capturing groups for
+// Go's RE2 parser.
+func tekkenPatternValid(pattern string) bool {
+	var b strings.Builder
+	for i := 0; i < len(pattern); {
+		c := pattern[i]
+		if c == '\\' && i+1 < len(pattern) {
+			b.WriteByte(c)
+			b.WriteByte(pattern[i+1])
+			i += 2
+			continue
+		}
+		if c == '[' {
+			b.WriteByte(c)
+			i++
+			if i < len(pattern) && pattern[i] == '^' {
+				b.WriteByte(pattern[i])
+				i++
+			}
+			if i < len(pattern) && pattern[i] == ']' {
+				b.WriteByte(pattern[i])
+				i++
+			}
+			for i < len(pattern) {
+				if pattern[i] == '\\' && i+1 < len(pattern) {
+					b.WriteByte(pattern[i])
+					b.WriteByte(pattern[i+1])
+					i += 2
+					continue
+				}
+				b.WriteByte(pattern[i])
+				if pattern[i] == ']' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '(' && i+2 < len(pattern) && pattern[i+1] == '?' {
+			if i+3 < len(pattern) && pattern[i+2] == '<' && (pattern[i+3] == '=' || pattern[i+3] == '!') {
+				b.WriteString("(?:")
+				i += 4
+				continue
+			}
+			if pattern[i+2] == '=' || pattern[i+2] == '!' {
+				b.WriteString("(?:")
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(c)
+		i++
+	}
+	_, err := regexp.Compile(b.String())
+	return err == nil
 }

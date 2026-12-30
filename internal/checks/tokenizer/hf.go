@@ -441,7 +441,7 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 		if name == "tokenizer_config.json" {
 			decVal, hasDec := cfg["added_tokens_decoder"]
 			dec, isObj := decVal.(map[string]any)
-			if hasDec && decVal != nil && !isObj && mode.failClosed {
+			if hasDec && !isObj && mode.failClosed {
 				markUnverified(fmt.Sprintf("%s added_tokens_decoder is not an object", name))
 			}
 			if isObj {
@@ -472,16 +472,19 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 							markUnverified(fmt.Sprintf("%s added_tokens_decoder %s is not an object", name, k))
 							continue
 						}
-						var okContent, okSpecial bool
+						var okContent bool
 						content, okContent = entry["content"].(string)
 						if !okContent {
 							markUnverified(fmt.Sprintf("%s added_tokens_decoder %s content is not a string", name, k))
 							continue
 						}
-						isSpecial, okSpecial = entry["special"].(bool)
-						if !okSpecial {
-							markUnverified(fmt.Sprintf("%s added_tokens_decoder %s special is not a boolean", name, k))
-							continue
+						if val, present := entry["special"]; present {
+							var okSpecial bool
+							isSpecial, okSpecial = val.(bool)
+							if !okSpecial {
+								markUnverified(fmt.Sprintf("%s added_tokens_decoder %s special is not a boolean", name, k))
+								continue
+							}
 						}
 					} else {
 						entry, _ := dec[k].(map[string]any)
