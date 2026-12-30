@@ -537,17 +537,33 @@ func (c canceledByPull) Is(target error) bool {
 	return target == context.Canceled || errors.Is(c.err, target)
 }
 
-// fetchError classifies a download error. A request whose shared pull
-// context was canceled is attributed to that cancellation first, even when
-// its stall timer fired before the error surfaced, so error selection reports
-// the failure that stopped the pull rather than a sibling's cancellation
-// effect.
-func fetchError(shared context.Context, stalled bool, budget time.Duration, err error) error {
-	if shared.Err() != nil {
+// fetchErrorHookKey carries a test hook that runs after a download error
+// surfaces and before it is classified.
+type fetchErrorHookKey struct{}
+
+// runFetchErrorHook lets a test hold a surfaced download error before it is
+// classified, so a test can order a sibling's shared cancellation around it.
+func runFetchErrorHook(ctx context.Context) {
+	if f, ok := ctx.Value(fetchErrorHookKey{}).(func(context.Context)); ok && f != nil {
+		f(ctx)
+	}
+}
+
+// fetchError classifies a download error. A stall whose timer fired while
+// the shared pull context was live is this request's own failure, even if
+// another worker cancels the shared context before the error is classified.
+// An error that is a cancellation, or a stall whose timer fired only after
+// the shared context was canceled, is attributed to that cancellation so
+// error selection reports the failure that actually stopped the pull.
+func fetchError(shared context.Context, stalled, stalledFirst bool, budget time.Duration, err error) error {
+	if stalled {
+		if stalledFirst || shared.Err() == nil {
+			return fmt.Errorf("download stalled for longer than the %s stall budget", budget)
+		}
 		return canceledByPull{err: err}
 	}
-	if stalled {
-		return fmt.Errorf("download stalled for longer than the %s stall budget", budget)
+	if shared.Err() != nil && errors.Is(err, context.Canceled) {
+		return canceledByPull{err: err}
 	}
 	return err
 }
@@ -640,7 +656,13 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 	if resp.StatusCode != http.StatusOK {
 		return "", pol.statusError("the hub", resp.StatusCode, src)
 	}
-	body := newStallReader(io.LimitReader(resp.Body, e.Size+1), pol.Timeout, cancel)
+	var stalledFirst atomic.Bool
+	body := newStallReader(io.LimitReader(resp.Body, e.Size+1), pol.Timeout, func() {
+		if ctx.Err() == nil {
+			stalledFirst.Store(true)
+		}
+		cancel()
+	})
 	defer body.stop()
 
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -664,7 +686,8 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 		err = cerr
 	}
 	if err != nil {
-		return "", fetchError(ctx, body.stalled(), pol.Timeout, err)
+		runFetchErrorHook(ctx)
+		return "", fetchError(ctx, body.stalled(), stalledFirst.Load(), pol.Timeout, err)
 	}
 	if n != e.Size {
 		return "", fmt.Errorf("the hub listed %d bytes but served %d", e.Size, n)

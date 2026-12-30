@@ -701,27 +701,77 @@ func TestPullRepoSelectedParityAcrossConcurrency(t *testing.T) {
 	}
 }
 
-// A request whose shared pull context was canceled is classified as a
-// cancellation even when its stall timer fired before the error surfaced, so
-// it cannot displace the failure that stopped the pull. Falsification: check
-// stalled before the shared context and the canceled case is not canceled.
+// The error classification separates genuine failures from cancellation
+// effects: an error that is a cancellation, or a stall whose timer fired
+// after the shared context was canceled, is attributed to the cancellation;
+// a stall that fired while the shared context was live stays a stall error
+// even if the shared context is canceled before classification.
 func TestFetchErrorClassifiesSharedCancellationFirst(t *testing.T) {
 	stall := errors.New("stall detail")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := fetchError(ctx, true, time.Second, stall)
+	got := fetchError(ctx, false, false, time.Second, context.Canceled)
 	if !errors.Is(got, context.Canceled) {
-		t.Fatalf("a canceled pull's request error must read as canceled: %v", got)
+		t.Fatalf("a canceled request error must read as canceled: %v", got)
 	}
-	if got.Error() != stall.Error() {
+	if got.Error() != context.Canceled.Error() {
 		t.Fatalf("classification changed the message: %q", got.Error())
 	}
+	if got := fetchError(ctx, true, false, time.Second, stall); !errors.Is(got, context.Canceled) {
+		t.Fatalf("a stall that fired after cancellation must read as canceled: %v", got)
+	}
+	if got := fetchError(ctx, true, true, time.Second, stall); !strings.Contains(got.Error(), "stalled") || errors.Is(got, context.Canceled) {
+		t.Fatalf("a stall that fired before cancellation must stay a stall error: %v", got)
+	}
 	live := context.Background()
-	if got := fetchError(live, true, time.Second, stall); !strings.Contains(got.Error(), "stalled") || errors.Is(got, context.Canceled) {
+	if got := fetchError(live, true, false, time.Second, stall); !strings.Contains(got.Error(), "stalled") || errors.Is(got, context.Canceled) {
 		t.Fatalf("a genuine stall must stay a stall error: %v", got)
 	}
-	if got := fetchError(live, false, time.Second, stall); got != stall {
+	if got := fetchError(live, false, false, time.Second, stall); got != stall {
 		t.Fatalf("an uncanceled request error must pass through: %v", got)
+	}
+}
+
+// A genuine stall whose timer fired while the shared pull context was live is
+// reported even when the context is canceled before the stalled worker
+// classifies its error. Falsification: classify on shared.Err() alone and
+// the genuine stall becomes canceledByPull and the refusal loses "stalled".
+func TestPullRepoGenuineStallBeatsLaterCancellation(t *testing.T) {
+	t.Setenv("SOCAIR_EGRESS", "")
+	t.Setenv("SOCAIR_PULL_CONCURRENCY", "")
+	hub := &fakeHub{
+		files: map[string]string{"a.bin": "partial body that stalls"},
+		lfs:   map[string]bool{},
+		serve: map[string]string{},
+	}
+	srv := hub.start(t)
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/resolve/") && strings.HasSuffix(r.URL.Path, "/a.bin") {
+			body := hub.files["a.bin"]
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			w.Write([]byte(body[:len(body)/2]))
+			w.(http.Flusher).Flush()
+			select {
+			case <-time.After(5 * time.Second):
+			case <-r.Context().Done():
+			}
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	ctx = context.WithValue(ctx, fetchErrorHookKey{}, func(shared context.Context) {
+		once.Do(cancel)
+	})
+	s, _ := Init(t.TempDir())
+	pol := hubPolicy(srv)
+	pol.Timeout = 200 * time.Millisecond
+	_, _, err := PullRepo(ctx, s, "org/tiny", hubCommit, "", pol)
+	if err == nil || !strings.Contains(err.Error(), "a.bin") || !strings.Contains(err.Error(), "stalled") {
+		t.Fatalf("want the genuine stall naming a.bin, got %v", err)
 	}
 }
 
