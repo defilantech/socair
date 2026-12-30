@@ -297,11 +297,11 @@ func (c *dirCap) processFile(f modeldir.File, root string, at func(modeldir.File
 	return out
 }
 
-func copyStreamed(c *modeldir.Copier, rel string) (string, int64, error) {
+func copyStreamed(c *modeldir.Copier, f modeldir.File) (string, int64, error) {
 	if beforeFileCopy != nil {
-		beforeFileCopy(rel)
+		beforeFileCopy(f.Path)
 	}
-	return c.Copy(rel)
+	return c.Copy(f)
 }
 
 // scanDirStreaming scans dir holding its non-weight, license, and signature
@@ -312,8 +312,9 @@ func copyStreamed(c *modeldir.Copier, rel string) (string, int64, error) {
 func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, plan *modeldir.Plan) (*report.Document, error) {
 	tmpRoot := strings.TrimSpace(os.Getenv("SOCAIR_SCAN_TMP"))
 	retains := map[string]bool{}
-	var retainedTotal, maxShard int64
+	var retainedTotal, maxShard, total int64
 	for _, f := range plan.Files {
+		total += f.Size
 		r := streamRetains(dir, f)
 		retains[f.Path] = r
 		if r {
@@ -323,6 +324,11 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		}
 	}
 	peak := retainedTotal + maxShard
+	room := tmpRoot
+	if room == "" {
+		room = os.TempDir()
+	}
+	totalRefusal := diskfree.Need(room, total)
 	root, cleanup, err := modeldir.CreateSnapshot(tmpRoot, peak)
 	if err != nil {
 		var short *diskfree.ShortError
@@ -333,7 +339,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	}
 	defer cleanup()
 
-	copier, err := modeldir.NewCopier(dir, root)
+	copier, err := modeldir.NewCopier(dir, root, plan)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s: %w", dir, err)
 	}
@@ -341,7 +347,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	// file that became unreadable or escaped after planning fails with the copy
 	// error order Snapshot would give.
 	for _, pf := range plan.Order {
-		if err := copier.Check(pf.Path); err != nil {
+		if err := copier.Check(pf); err != nil {
 			return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 		}
 	}
@@ -350,7 +356,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		if !retains[pf.Path] {
 			continue
 		}
-		sha, size, err := copyStreamed(copier, pf.Path)
+		sha, size, err := copyStreamed(copier, pf)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 		}
@@ -381,11 +387,14 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	lookupFiles := append([]modeldir.File(nil), plan.Files...)
 	sigDec, sigErr := dirSignatureDecisionAt(dir, root, lookupFiles, start)
 	if sigErr != nil {
+		if totalRefusal != nil {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+		}
 		for _, pf := range plan.Order {
 			if retains[pf.Path] {
 				continue
 			}
-			if _, _, err := copyStreamed(copier, pf.Path); err != nil {
+			if _, _, err := copyStreamed(copier, pf); err != nil {
 				return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 			}
 			if err := modeldir.RemoveFile(root, pf.Path); err != nil {
@@ -395,24 +404,14 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		return nil, sigErr
 	}
 	if sigDec != nil && sigDec.sig == nil && sigDec.o.Manifest != nil && sigDec.o.Manifest.Method == "shards" {
-		room := tmpRoot
-		if room == "" {
-			room = os.TempDir()
-		}
-		var remaining int64
-		for _, pf := range plan.Files {
-			if !retains[pf.Path] {
-				remaining += pf.Size
-			}
-		}
-		if err := diskfree.Need(room, remaining); err != nil {
-			return nil, fmt.Errorf("snapshot %s: %w", dir, err)
+		if totalRefusal != nil {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
 		}
 		for _, pf := range plan.Order {
 			if retains[pf.Path] {
 				continue
 			}
-			sha, size, err := copier.Copy(pf.Path)
+			sha, size, err := copyStreamed(copier, pf)
 			if err != nil {
 				return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 			}
@@ -479,7 +478,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		if retains[pf.Path] {
 			continue
 		}
-		sha, size, err := copyStreamed(copier, pf.Path)
+		sha, size, err := copyStreamed(copier, pf)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 		}

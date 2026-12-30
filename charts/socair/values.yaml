@@ -39,9 +39,10 @@ persistence:
 
 # Where a scan snapshots the artifact before checking it (SOCAIR_SCAN_TMP). A
 # single-file scan needs room for the file; a directory scan retains
-# non-weight, license, and signature files and holds one weight file at a time,
-# so it needs room for those and the largest weight file (the whole directory
-# for the fallback classes in docs/dev.md). Two scans can run at once.
+# non-weight files, top-level license files, and signature files, and streams
+# its other weight files one at a time, so it needs room for those retained
+# files and the largest streamed weight file (the whole directory for the
+# fallback classes in docs/dev.md). Two scans can run at once.
 scratch:
   # An emptyDir on the node by default. sizeLimit caps it; past it the kubelet
   # evicts the pod. Leave empty for no cap.

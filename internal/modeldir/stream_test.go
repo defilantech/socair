@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/defilantech/socair/internal/diskfree"
@@ -88,11 +89,15 @@ func TestCopyAndRemoveFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	cp, err := NewCopier(dir, root)
+	plan, err := PlanDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha, size, err := cp.Copy("model.safetensors")
+	cp, err := NewCopier(dir, root, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, size, err := cp.Copy(File{Path: "model.safetensors"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,13 +150,13 @@ func TestStreamDigestMatchesSnapshotDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	cp, err := NewCopier(dir, root)
+	cp, err := NewCopier(dir, root, plan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	byPath := map[string]File{}
 	for _, pf := range plan.Order {
-		sha, size, err := cp.Copy(pf.Path)
+		sha, size, err := cp.Copy(pf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,5 +173,56 @@ func TestStreamDigestMatchesSnapshotDigest(t *testing.T) {
 	}
 	if Diff(oracle, files) != nil {
 		t.Fatalf("files differ: %v", Diff(oracle, files))
+	}
+}
+
+func TestCopierRefusesReplacedOrResizedFile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, p string, body string)
+	}{
+		{"resized", func(t *testing.T, p, _ string) {
+			if err := os.WriteFile(p, []byte("much longer than before"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"replaced", func(t *testing.T, p, body string) {
+			if err := os.Rename(p, p+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := "salt"
+			p := filepath.Join(dir, "model.safetensors")
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, cleanup, err := CreateSnapshot(t.TempDir(), 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			cp, err := NewCopier(dir, root, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, p, body)
+			_, _, err = cp.Copy(File{Path: "model.safetensors"})
+			if err == nil || !strings.Contains(err.Error(), "changed since planning") {
+				t.Fatalf("Copy err = %v, want a refusal naming the changed file", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "model.safetensors")); !os.IsNotExist(err) {
+				t.Fatalf("refused copy left scratch file: %v", err)
+			}
+		})
 	}
 }

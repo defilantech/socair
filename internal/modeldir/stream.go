@@ -20,6 +20,8 @@ type Plan struct {
 	Files    []File
 	Excluded []Excluded
 	Order    []File
+
+	identities map[string]os.FileInfo
 }
 
 // PlanDir walks dir without reading any file.
@@ -27,11 +29,13 @@ func PlanDir(dir string) (*Plan, error) {
 	if err := isDir(dir); err != nil {
 		return nil, err
 	}
+	ids := map[string]os.FileInfo{}
 	order, excluded, err := walkOrder(dir, func(src, rel string) (string, int64, error) {
 		st, err := os.Stat(src)
 		if err != nil {
 			return "", 0, err
 		}
+		ids[rel] = st
 		return "", st.Size(), nil
 	})
 	if err != nil {
@@ -39,7 +43,7 @@ func PlanDir(dir string) (*Plan, error) {
 	}
 	files := append([]File(nil), order...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return &Plan{Files: files, Excluded: excluded, Order: order}, nil
+	return &Plan{Files: files, Excluded: excluded, Order: order, identities: ids}, nil
 }
 
 // CreateSnapshot refuses when tmpRoot's volume cannot hold need bytes, then
@@ -61,21 +65,27 @@ func CreateSnapshot(tmpRoot string, need int64) (string, func(), error) {
 }
 
 // Copier copies files from a model directory into a private root, rechecking
-// at copy time that each source is still a regular file whose symlink target
-// stays in the model directory or its Hugging Face cache blobs directory. The
-// planning and copying passes therefore cannot observe different file types or
-// an escape that appeared after the plan.
+// at copy time that each source is still the planned file: a regular file
+// whose symlink target stays in the model directory or its Hugging Face cache
+// blobs directory, with the planned identity and size. The planning and
+// copying passes therefore cannot observe a different file type, escape, or
+// size that would exceed the scratch bound.
 type Copier struct {
 	dir, root, realDir, blobsDir string
+	identities                   map[string]os.FileInfo
 }
 
-// NewCopier prepares to copy files from dir into root.
-func NewCopier(dir, root string) (*Copier, error) {
+// NewCopier prepares to copy files from dir into root against plan.
+func NewCopier(dir, root string, plan *Plan) (*Copier, error) {
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &Copier{dir: dir, root: root, realDir: realDir, blobsDir: hfBlobsDir(realDir)}, nil
+	c := &Copier{dir: dir, root: root, realDir: realDir, blobsDir: hfBlobsDir(realDir)}
+	if plan != nil {
+		c.identities = plan.identities
+	}
+	return c, nil
 }
 
 func pathErrorAt(err error, src string) error {
@@ -84,6 +94,19 @@ func pathErrorAt(err error, src string) error {
 		return &fs.PathError{Op: "open", Path: src, Err: pe.Err}
 	}
 	return err
+}
+
+func fileChanged(want, now os.FileInfo) error {
+	if want == nil {
+		return nil
+	}
+	if now.Size() != want.Size() {
+		return fmt.Errorf("file changed since planning: size %d to %d", want.Size(), now.Size())
+	}
+	if !os.SameFile(want, now) {
+		return errors.New("file changed since planning: replaced")
+	}
+	return nil
 }
 
 func (c *Copier) open(rel string) (*os.File, error) {
@@ -133,27 +156,31 @@ func (c *Copier) open(rel string) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("not a regular file")
 	}
+	if err := fileChanged(c.identities[rel], st); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
 }
 
-// Check validates rel as Copy would, without copying it.
-func (c *Copier) Check(rel string) error {
-	f, err := c.open(rel)
+// Check validates f as Copy would, without copying it.
+func (c *Copier) Check(f File) error {
+	fh, err := c.open(f.Path)
 	if err != nil {
 		return err
 	}
-	return f.Close()
+	return fh.Close()
 }
 
-// Copy copies rel into root, hashing the private copy's bytes while it copies
+// Copy copies f into root, hashing the private copy's bytes while it copies
 // and making the copy read-only before any check reads it.
-func (c *Copier) Copy(rel string) (string, int64, error) {
-	f, err := c.open(rel)
+func (c *Copier) Copy(f File) (string, int64, error) {
+	fh, err := c.open(f.Path)
 	if err != nil {
 		return "", 0, err
 	}
-	defer f.Close()
-	return copyOpenHashed(f, filepath.Join(c.root, filepath.FromSlash(rel)))
+	defer fh.Close()
+	return copyOpenHashed(fh, filepath.Join(c.root, filepath.FromSlash(f.Path)))
 }
 
 // RemoveFile clears the read-only permission on root/rel and removes it, so
