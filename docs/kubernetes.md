@@ -132,10 +132,10 @@ host only ([airlock.md](airlock.md#controlled-egress)).
   `persistence.existingClaim` reuses one.
 - **Scratch** (`/scratch`, `SOCAIR_SCAN_TMP`) is where a scan snapshots the
   artifact so it checks exactly the bytes it hashed. A single-file scan needs
-  room for that file; a directory scan keeps the non-weight files and holds one
-  weight file at a time, so it needs room for the non-weight files plus the
-  largest weight file, or the whole directory when a class that reads it
-  together applies (`docs/dev.md`). Two scans can run at once. It is an emptyDir
+  room for that file; a directory scan retains non-weight, license, and signature files
+  and holds one weight file at a time, so it needs room for the retained files
+  plus the largest weight file, or the whole directory when a class that reads
+  it together applies (`docs/dev.md`). Two scans can run at once. It is an emptyDir
   by default (`scratch.sizeLimit` caps it); for models larger than the node's
   disk, `scratch.ephemeral` makes it a claim created and deleted with the pod.
 - **One replica**, replaced with `Recreate`: the activity log is a hash chain

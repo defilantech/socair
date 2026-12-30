@@ -437,6 +437,17 @@ func copyHashed(src, dst string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer in.Close()
+	return copyOpenHashed(in, dst)
+}
+
+func copyOpenHashed(in *os.File, dst string) (string, int64, error) {
+	fi, err := in.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", 0, errors.New("not a regular file")
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return "", 0, err
 	}

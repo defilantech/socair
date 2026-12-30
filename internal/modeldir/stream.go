@@ -1,10 +1,13 @@
 package modeldir
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/defilantech/socair/internal/diskfree"
 )
@@ -57,10 +60,100 @@ func CreateSnapshot(tmpRoot string, need int64) (string, func(), error) {
 	return snap, func() { removeWritable(snap) }, nil
 }
 
-// CopyFile copies src into root at rel, hashing the private copy's bytes while
-// it copies and making the copy read-only before any check reads it.
-func CopyFile(root, src, rel string) (string, int64, error) {
-	return copyHashed(src, filepath.Join(root, filepath.FromSlash(rel)))
+// Copier copies files from a model directory into a private root, rechecking
+// at copy time that each source is still a regular file whose symlink target
+// stays in the model directory or its Hugging Face cache blobs directory. The
+// planning and copying passes therefore cannot observe different file types or
+// an escape that appeared after the plan.
+type Copier struct {
+	dir, root, realDir, blobsDir string
+}
+
+// NewCopier prepares to copy files from dir into root.
+func NewCopier(dir, root string) (*Copier, error) {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Copier{dir: dir, root: root, realDir: realDir, blobsDir: hfBlobsDir(realDir)}, nil
+}
+
+func pathErrorAt(err error, src string) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return &fs.PathError{Op: "open", Path: src, Err: pe.Err}
+	}
+	return err
+}
+
+func (c *Copier) open(rel string) (*os.File, error) {
+	src := filepath.Join(c.dir, filepath.FromSlash(rel))
+	li, err := os.Lstat(src)
+	if err != nil {
+		return nil, pathErrorAt(err, src)
+	}
+	target, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return nil, pathErrorAt(err, src)
+	}
+	var base string
+	switch {
+	case withinDir(c.realDir, target):
+		base = c.realDir
+	case withinDir(c.blobsDir, target):
+		base = c.blobsDir
+	default:
+		if li.Mode()&fs.ModeSymlink != 0 {
+			return nil, errors.New("symlink target escapes the model directory and Hugging Face cache blobs")
+		}
+		return nil, errors.New("path escapes the model directory and Hugging Face cache blobs")
+	}
+	if li.Mode()&fs.ModeSymlink == 0 && !li.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	relIn, err := filepath.Rel(base, target)
+	if err != nil || relIn == "." || relIn == ".." || strings.HasPrefix(relIn, ".."+string(filepath.Separator)) {
+		return nil, errors.New("path escapes the model directory and Hugging Face cache blobs")
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, pathErrorAt(err, src)
+	}
+	f, err := root.Open(relIn)
+	root.Close()
+	if err != nil {
+		return nil, pathErrorAt(err, src)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, pathErrorAt(err, src)
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("not a regular file")
+	}
+	return f, nil
+}
+
+// Check validates rel as Copy would, without copying it.
+func (c *Copier) Check(rel string) error {
+	f, err := c.open(rel)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// Copy copies rel into root, hashing the private copy's bytes while it copies
+// and making the copy read-only before any check reads it.
+func (c *Copier) Copy(rel string) (string, int64, error) {
+	f, err := c.open(rel)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	return copyOpenHashed(f, filepath.Join(c.root, filepath.FromSlash(rel)))
 }
 
 // RemoveFile clears the read-only permission on root/rel and removes it, so

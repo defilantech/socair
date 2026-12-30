@@ -306,8 +306,9 @@ Environment:
 - `SOCAIR_ROOM_CHECK`: `off` skips the free-space check before large copies.
 - `SOCAIR_SCAN_TMP`: where a scan writes its private snapshot; a single file
   is copied whole and a model directory's weight files are copied one at a time,
-  so size it for the non-weight files plus the largest weight file (or the
-  whole directory for the fallback classes in `docs/dev.md`). Put it on a
+  so size it for the retained files (non-weight, license, and signature files)
+  plus the largest weight file (or the whole directory for the fallback classes
+  in `docs/dev.md`). Put it on a
   volume with room (the default is the system temp dir).
 - `SOCAIR_HF_CACHE` or `HF_HOME`: the offline cache root for `ingest --cache`.
 

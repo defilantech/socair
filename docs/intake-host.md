@@ -57,10 +57,10 @@ reproducible, so you can also rebuild one from source and compare checksums.
 
 **2. Create the store, on a volume with room.** A model is written twice at
 its peak: a scan snapshots the staged copy privately, and a promotion copies it
-into `clean/`. A directory scan holds its non-weight files and one weight file
-at a time, so its scratch peak is the non-weight files plus the largest weight
-file rather than the whole model (see `docs/dev.md` for the classes that keep a
-full copy). `promote` does not delete the staged copy, so a promoted model
+into `clean/`. A directory scan retains its non-weight, license, and signature
+files and holds one weight file at a time, so its scratch peak is the retained
+files plus the largest streamed weight file rather than the whole model (see
+`docs/dev.md` for the classes that keep a full copy). `promote` does not delete the staged copy, so a promoted model
 also stays in `incoming/<id>/` until you remove it by hand. Put the scan
 snapshot on the store's volume too; its default is the system temp directory,
 which is usually too small:

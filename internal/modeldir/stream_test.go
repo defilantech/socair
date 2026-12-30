@@ -88,18 +88,22 @@ func TestCopyAndRemoveFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	sha, size, err := CopyFile(root, filepath.Join(dir, "model.safetensors"), "sub/model.safetensors")
+	cp, err := NewCopier(dir, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, size, err := cp.Copy("model.safetensors")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sha != hexDigest(body) || size != int64(len(body)) {
 		t.Fatalf("sha %s size %d, want %s %d", sha, size, hexDigest(body), len(body))
 	}
-	p := filepath.Join(root, "sub", "model.safetensors")
+	p := filepath.Join(root, "model.safetensors")
 	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o400 {
 		t.Fatalf("copy %v perm %o, want read-only", err, fi.Mode().Perm())
 	}
-	if err := RemoveFile(root, "sub/model.safetensors"); err != nil {
+	if err := RemoveFile(root, "model.safetensors"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -141,9 +145,13 @@ func TestStreamDigestMatchesSnapshotDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
+	cp, err := NewCopier(dir, root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	byPath := map[string]File{}
 	for _, pf := range plan.Order {
-		sha, size, err := CopyFile(root, filepath.Join(dir, filepath.FromSlash(pf.Path)), pf.Path)
+		sha, size, err := cp.Copy(pf.Path)
 		if err != nil {
 			t.Fatal(err)
 		}

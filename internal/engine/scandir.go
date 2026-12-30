@@ -63,18 +63,8 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 	if dirNeedsFullSnapshot(plan, refs, t2) != "" {
 		return scanDirFull(dir, start, refs, in, t2, stated)
 	}
-	d, fallback, err := scanDirStreaming(dir, start, refs, in, t2, plan)
-	var short *diskfree.ShortError
-	if errors.As(err, &short) {
-		return nil, fmt.Errorf("%w (set SOCAIR_SCAN_TMP to a volume with room)", err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if fallback {
-		return scanDirFull(dir, start, refs, in, t2, stated)
-	}
-	return d, nil
+	d, err := scanDirStreaming(dir, start, refs, in, t2, plan)
+	return d, shortErr(err)
 }
 
 // scanDirFull is the full-snapshot directory scan path, also the oracle the
@@ -82,14 +72,26 @@ func scanDir(dir string, start time.Time, refs *references, in Inputs, t2 *tier2
 func scanDirFull(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, stated map[string]string) (*report.Document, error) {
 	preview := stated != nil
 	root, files, excluded, cleanup, err := snapshotOrList(dir, stated)
-	var short *diskfree.ShortError
-	if errors.As(err, &short) {
-		return nil, fmt.Errorf("%w (set SOCAIR_SCAN_TMP to a volume with room)", err)
-	}
 	if err != nil {
-		return nil, err
+		return nil, shortErr(err)
 	}
 	defer cleanup()
+	return scanDirSnapshot(dir, start, refs, in, t2, root, files, excluded, preview, nil)
+}
+
+// shortErr adds the SOCAIR_SCAN_TMP hint to a disk-space refusal.
+func shortErr(err error) error {
+	var short *diskfree.ShortError
+	if errors.As(err, &short) {
+		return fmt.Errorf("%w (set SOCAIR_SCAN_TMP to a volume with room)", err)
+	}
+	return err
+}
+
+// scanDirSnapshot runs the directory checks on a private root that holds the
+// files' immutable copies. sigDec carries a signature decision already made
+// from a streaming attempt that fell back to the full copy.
+func scanDirSnapshot(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, root string, files []modeldir.File, excluded []modeldir.Excluded, preview bool, sigDec *dirSignatureDecision) (*report.Document, error) {
 	if afterSnapshot != nil && !preview {
 		afterSnapshot(dir)
 	}
@@ -124,9 +126,18 @@ func scanDirFull(dir string, start time.Time, refs *references, in Inputs, t2 *t
 	tok := tokenizer.InspectHF(root, files)
 	id.TokenizerSHA256 = tok.Hash
 
-	sig, err := dirSignature(dir, root, files, start)
-	if err != nil {
-		return nil, err
+	var sig *provenance.Signature
+	if sigDec != nil {
+		if sigDec.sig != nil {
+			sig = sigDec.sig
+		} else {
+			sig = sigDec.finish(root, files)
+		}
+	} else {
+		var serr error
+		if sig, serr = dirSignature(dir, root, files, start); serr != nil {
+			return nil, serr
+		}
 	}
 	d, provOpts, expires, err := begin(start, id, dir, sig, in)
 	if err != nil {

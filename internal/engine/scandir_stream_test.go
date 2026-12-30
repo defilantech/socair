@@ -2,10 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -410,4 +412,163 @@ func TestDirectoryScanStreamingMatchesFullWithPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	scanParity(t, dir, refs)
+}
+
+func TestDirectoryStreamRetainsLicenseWeightFile(t *testing.T) {
+	dir := modelRepo(t, map[string]string{
+		"LICENSE.bin": "Creative Commons Attribution 4.0 International Public License\n",
+	})
+	scanParity(t, dir, nil)
+}
+
+func TestDirectoryStreamRevalidatesSourceAtCopy(t *testing.T) {
+	for _, rel := range []string{"config.json", "model.safetensors"} {
+		t.Run(rel, func(t *testing.T) {
+			dir := modelRepo(t, nil)
+			outside := filepath.Join(t.TempDir(), "outside.txt")
+			if err := os.WriteFile(outside, []byte("outside the model directory"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fired := false
+			beforeFileCopy = func(r string) {
+				if r != rel || fired {
+					return
+				}
+				fired = true
+				src := filepath.Join(dir, filepath.FromSlash(r))
+				if err := os.Remove(src); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, src); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { beforeFileCopy = nil })
+			_, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+			if err == nil {
+				t.Fatal("scan accepted a source replaced by an outside symlink after planning")
+			}
+			if !strings.Contains(err.Error(), "symlink") && !strings.Contains(err.Error(), "escapes") {
+				t.Fatalf("err = %v, want a symlink escape refusal", err)
+			}
+		})
+	}
+}
+
+func TestDirectoryStreamCopyErrorOrderMatchesFull(t *testing.T) {
+	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+	dir := modelRepo(t, map[string]string{
+		"a.safetensors": string(body),
+		"z.txt":         "unreadable",
+	})
+	for _, n := range []string{"a.safetensors", "z.txt"} {
+		p := filepath.Join(dir, n)
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+	}
+	_, streamErr := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+	_, fullErr := scanDirFull(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+	if streamErr == nil || fullErr == nil {
+		t.Skip("running as a user that can read a 000 file")
+	}
+	if streamErr.Error() != fullErr.Error() {
+		t.Fatalf("streaming copy error %q differs from full %q", streamErr, fullErr)
+	}
+	if !strings.Contains(streamErr.Error(), "a.safetensors") {
+		t.Fatalf("err = %v, want it naming a.safetensors", streamErr)
+	}
+}
+
+func TestDirectoryStreamOpenVINOCaseVariantsShareBin(t *testing.T) {
+	m := openvinotest.Clean()
+	dir := modelRepo(t, map[string]string{
+		"openvino/model.xml": string(m.XML()),
+		"openvino/model.XML": string(m.XML()),
+		"openvino/model.bin": string(m.Bin),
+	})
+	entries, err := os.ReadDir(filepath.Join(dir, "openvino"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.EqualFold(filepath.Ext(e.Name()), ".xml") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Skip("filesystem is case-insensitive")
+	}
+	scanParity(t, dir, nil)
+}
+
+func TestDirectoryStreamRetainedOpenVINOBin(t *testing.T) {
+	publisherEnv(t, "", "")
+	dir := irRepo(t, openvinotest.Clean(), nil)
+	t.Setenv("SOCAIR_OMS_SIGNATURE", filepath.Join(dir, "openvino", "openvino_model.bin"))
+	scanParity(t, dir, nil)
+}
+
+func TestDirectoryStreamShardsSignatureVerifiesOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell counter helper")
+	}
+	keylessEnv(t, "verified")
+	count := filepath.Join(t.TempDir(), "calls")
+	script := filepath.Join(t.TempDir(), "verifier.sh")
+	body := "#!/bin/sh\n/bin/cat >/dev/null\nprintf 'x\\n' >> '" + count + "'\n" +
+		"printf '%s\\n' '{\"state\":\"verified\",\"signer\":\"releases@example.com (https://issuer.example)\",\"detail\":\"fake verified\"}'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOCAIR_SIGSTORE_VERIFIER", script)
+	dir := vectorCopy(t, "keyless")
+	sig := filepath.Join(dir, "model.sig")
+	raw, err := os.ReadFile(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bundle map[string]any
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := bundle["dsseEnvelope"].(map[string]any)
+	payload, err := base64.StdEncoding.DecodeString(env["payload"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(payload, &st); err != nil {
+		t.Fatal(err)
+	}
+	pred, _ := st["predicate"].(map[string]any)
+	ser, _ := pred["serialization"].(map[string]any)
+	ser["method"] = "shards"
+	st["predicate"] = pred
+	payload, err = json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env["payload"] = base64.StdEncoding.EncodeToString(payload)
+	bundle["dsseEnvelope"] = env
+	raw, err = json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sig, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatalf("keyless verifier did not run: %v", err)
+	}
+	if got := strings.Count(string(calls), "x"); got != 1 {
+		t.Fatalf("keyless verifier ran %d times for a shards-signature fallback, want 1", got)
+	}
 }

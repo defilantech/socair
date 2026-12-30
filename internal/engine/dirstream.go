@@ -15,6 +15,7 @@ import (
 	"github.com/defilantech/socair/internal/checks/inventory"
 	"github.com/defilantech/socair/internal/checks/pickle"
 	"github.com/defilantech/socair/internal/checks/provenance"
+	"github.com/defilantech/socair/internal/checks/pyjson"
 	"github.com/defilantech/socair/internal/checks/remotecode"
 	"github.com/defilantech/socair/internal/checks/structure"
 	"github.com/defilantech/socair/internal/checks/tokenizer"
@@ -76,6 +77,7 @@ type dirCap struct {
 	streaming     bool
 	preview       bool
 	wantIndex     bool
+	indexNeeded   map[string]bool
 	captureTensor bool
 	captureIntake bool
 	licenseHeads  map[string]ggufHeader
@@ -86,9 +88,15 @@ type dirCap struct {
 }
 
 // streamRetains decides whether a file stays in the private root for the whole
-// scan: every non-weight file, plus any file SOCAIR_OMS_SIGNATURE names inside
-// the directory.
+// scan: every non-weight file, top-level license files, and any file
+// SOCAIR_OMS_SIGNATURE names inside the directory.
 func streamRetains(dir string, f modeldir.File) bool {
+	if !strings.Contains(f.Path, "/") {
+		n := strings.ToLower(f.Path)
+		if strings.HasPrefix(n, "license") || strings.HasPrefix(n, "licence") {
+			return true
+		}
+	}
 	if p := strings.TrimSpace(os.Getenv("SOCAIR_OMS_SIGNATURE")); p != "" {
 		if rel := relInside(dir, p); rel != "" && rel == f.Path {
 			return true
@@ -108,6 +116,41 @@ func streamRetains(dir string, f modeldir.File) bool {
 	return true
 }
 
+// indexShardRefs returns the slash paths relative to root that the shard
+// index at indexPath names in its weight_map and that stay inside its
+// directory, as ValidateIndex resolves them.
+func indexShardRefs(indexPath, indexRel string) []string {
+	fi, err := os.Stat(indexPath)
+	if err != nil || fi.Size() > 64<<20 {
+		return nil
+	}
+	raw, err := os.ReadFile(indexPath)
+	if err != nil {
+		return nil
+	}
+	var idx struct {
+		WeightMap map[string]string `json:"weight_map"`
+	}
+	if err := pyjson.Unmarshal(raw, &idx); err != nil || len(idx.WeightMap) == 0 {
+		return nil
+	}
+	dir := path.Dir(indexRel)
+	seen := map[string]bool{}
+	var out []string
+	for _, shard := range idx.WeightMap {
+		clean := path.Clean(shard)
+		if shard == "" || path.IsAbs(shard) || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(shard, "\\") {
+			continue
+		}
+		rel := path.Join(dir, clean)
+		if !seen[rel] {
+			seen[rel] = true
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
 func (c *dirCap) captureBefore(f modeldir.File, at func(modeldir.File) string, out *fileOutcome) {
 	if !c.streaming {
 		return
@@ -120,7 +163,7 @@ func (c *dirCap) captureBefore(f modeldir.File, at func(modeldir.File) string, o
 		id := intake.Identify(at(f))
 		out.intakeID = &id
 	}
-	if c.wantIndex {
+	if c.wantIndex && c.indexNeeded[f.Path] {
 		m, err := safetensors.ReadHeader(at(f))
 		cap := indexShardCapture{err: err}
 		if err == nil {
@@ -254,14 +297,26 @@ func (c *dirCap) processFile(f modeldir.File, root string, at func(modeldir.File
 	return out
 }
 
-// scanDirStreaming scans dir holding only non-weight files plus one weight
-// file copy at a time. It returns fallback true when a verified OMS signature
-// covers shard ranges, so the caller reruns the full-snapshot path.
-func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, plan *modeldir.Plan) (*report.Document, bool, error) {
+func copyStreamed(c *modeldir.Copier, rel string) (string, int64, error) {
+	if beforeFileCopy != nil {
+		beforeFileCopy(rel)
+	}
+	return c.Copy(rel)
+}
+
+// scanDirStreaming scans dir holding its non-weight, license, and signature
+// files plus one other weight file copy at a time. A verified OMS signature
+// covering shard ranges copies the remaining files into the same private root
+// and runs the full-snapshot report path, passing the signature decision
+// through so verification runs once.
+func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, t2 *tier2.Config, plan *modeldir.Plan) (*report.Document, error) {
 	tmpRoot := strings.TrimSpace(os.Getenv("SOCAIR_SCAN_TMP"))
+	retains := map[string]bool{}
 	var retainedTotal, maxShard int64
 	for _, f := range plan.Files {
-		if streamRetains(dir, f) {
+		r := streamRetains(dir, f)
+		retains[f.Path] = r
+		if r {
 			retainedTotal += f.Size
 		} else if f.Size > maxShard {
 			maxShard = f.Size
@@ -274,38 +329,110 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		if errors.As(err, &short) {
 			err = fmt.Errorf("snapshot %s: %w", dir, err)
 		}
-		return nil, false, err
+		return nil, err
 	}
 	defer cleanup()
 
+	copier, err := modeldir.NewCopier(dir, root)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot %s: %w", dir, err)
+	}
+	// Validate every planned source in walk order before copying anything, so a
+	// file that became unreadable or escaped after planning fails with the copy
+	// error order Snapshot would give.
+	for _, pf := range plan.Order {
+		if err := copier.Check(pf.Path); err != nil {
+			return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
+		}
+	}
 	byPath := map[string]modeldir.File{}
 	for _, pf := range plan.Order {
-		if !streamRetains(dir, pf) {
+		if !retains[pf.Path] {
 			continue
 		}
-		sha, size, err := modeldir.CopyFile(root, filepath.Join(dir, filepath.FromSlash(pf.Path)), pf.Path)
+		sha, size, err := copyStreamed(copier, pf.Path)
 		if err != nil {
-			return nil, false, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
+			return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 		}
 		f := pf
 		f.SHA256, f.Size = sha, size
 		byPath[f.Path] = f
 	}
 
+	indexNeeded := map[string]bool{}
+	wantIndex := false
+	for _, pf := range plan.Files {
+		if !strings.HasSuffix(pf.Path, ".safetensors.index.json") {
+			continue
+		}
+		wantIndex = true
+		if _, ok := byPath[pf.Path]; !ok {
+			continue
+		}
+		for _, rel := range indexShardRefs(filepath.Join(root, filepath.FromSlash(pf.Path)), pf.Path) {
+			indexNeeded[rel] = true
+		}
+	}
+
 	// Verify a directory signature before streaming shards: a verified
 	// shards-method manifest hashes ranges of every file, so it keeps the full
-	// snapshot path. No file comparison runs yet.
+	// snapshot path. No file comparison runs yet, and its decision is passed
+	// through fallback so verification runs once.
 	lookupFiles := append([]modeldir.File(nil), plan.Files...)
-	sigDec, err := dirSignatureDecisionAt(dir, root, lookupFiles, start)
-	if err != nil {
-		return nil, false, err
+	sigDec, sigErr := dirSignatureDecisionAt(dir, root, lookupFiles, start)
+	if sigErr != nil {
+		for _, pf := range plan.Order {
+			if retains[pf.Path] {
+				continue
+			}
+			if _, _, err := copyStreamed(copier, pf.Path); err != nil {
+				return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
+			}
+			if err := modeldir.RemoveFile(root, pf.Path); err != nil {
+				return nil, fmt.Errorf("release snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
+			}
+		}
+		return nil, sigErr
 	}
 	if sigDec != nil && sigDec.sig == nil && sigDec.o.Manifest != nil && sigDec.o.Manifest.Method == "shards" {
-		return nil, true, nil
+		room := tmpRoot
+		if room == "" {
+			room = os.TempDir()
+		}
+		var remaining int64
+		for _, pf := range plan.Files {
+			if !retains[pf.Path] {
+				remaining += pf.Size
+			}
+		}
+		if err := diskfree.Need(room, remaining); err != nil {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, err)
+		}
+		for _, pf := range plan.Order {
+			if retains[pf.Path] {
+				continue
+			}
+			sha, size, err := copier.Copy(pf.Path)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
+			}
+			f := pf
+			f.SHA256, f.Size = sha, size
+			byPath[f.Path] = f
+		}
+		files := make([]modeldir.File, 0, len(plan.Files))
+		for _, pf := range plan.Files {
+			f, ok := byPath[pf.Path]
+			if !ok {
+				return nil, fmt.Errorf("snapshot %s: file was not copied", pf.Path)
+			}
+			files = append(files, f)
+		}
+		return scanDirSnapshot(dir, start, refs, in, t2, root, files, plan.Excluded, false, sigDec)
 	}
 
 	xmls := map[string]bool{}
-	xmlByBin := map[string]string{}
+	xmlByBin := map[string][]string{}
 	for _, f := range plan.Files {
 		if strings.ToLower(path.Ext(f.Path)) != ".xml" {
 			continue
@@ -315,13 +442,16 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		}
 		if openvino.Sniff(filepath.Join(root, filepath.FromSlash(f.Path))) {
 			xmls[f.Path] = true
-			xmlByBin[openvino.WeightsPath(f.Path)] = f.Path
+			bin := openvino.WeightsPath(f.Path)
+			xmlByBin[bin] = append(xmlByBin[bin], f.Path)
 		}
 	}
 
 	c := &dirCap{
 		streaming:     true,
 		preview:       false,
+		wantIndex:     wantIndex,
+		indexNeeded:   indexNeeded,
 		captureTensor: refs.tensorRef != nil && refs.tensorRef.modelPath == "",
 		captureIntake: refs.intake != nil,
 		licenseHeads:  map[string]ggufHeader{},
@@ -330,21 +460,28 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		outcomes:      map[string]*fileOutcome{},
 		listing:       map[string]inventory.RepoEntry{},
 	}
-	for _, f := range plan.Files {
-		if strings.HasSuffix(f.Path, ".safetensors.index.json") {
-			c.wantIndex = true
-		}
-	}
 	irBin := map[string]bool{}
 	at := func(f modeldir.File) string { return filepath.Join(root, filepath.FromSlash(f.Path)) }
 
-	for _, pf := range plan.Order {
-		if streamRetains(dir, pf) {
+	for _, f := range plan.Files {
+		if !retains[f.Path] {
 			continue
 		}
-		sha, size, err := modeldir.CopyFile(root, filepath.Join(dir, filepath.FromSlash(pf.Path)), pf.Path)
+		if _, ok := byPath[f.Path]; !ok {
+			continue
+		}
+		if len(xmlByBin[f.Path]) > 0 && !pickle.Holds(at(f)) {
+			irBin[f.Path] = true
+		}
+	}
+
+	for _, pf := range plan.Order {
+		if retains[pf.Path] {
+			continue
+		}
+		sha, size, err := copyStreamed(copier, pf.Path)
 		if err != nil {
-			return nil, false, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
+			return nil, fmt.Errorf("snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", pf.Path, err)
 		}
 		f := pf
 		f.SHA256, f.Size = sha, size
@@ -352,15 +489,17 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		if afterShardCopy != nil {
 			afterShardCopy(f.Path)
 		}
-		if xml, ok := xmlByBin[f.Path]; ok {
-			c.xmlResults[xml] = structure.ValidateOpenVINO(root, xml)
+		if xmlsForBin, ok := xmlByBin[f.Path]; ok {
+			for _, xml := range xmlsForBin {
+				c.xmlResults[xml] = structure.ValidateOpenVINO(root, xml)
+			}
 			if !pickle.Holds(at(f)) {
 				irBin[f.Path] = true
 			}
 		}
 		c.outcomes[f.Path] = c.processFile(f, root, at, xmls, irBin)
 		if err := modeldir.RemoveFile(root, f.Path); err != nil {
-			return nil, false, fmt.Errorf("release snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", f.Path, err)
+			return nil, fmt.Errorf("release snapshot %s (set SOCAIR_SCAN_TMP to a volume with room): %w", f.Path, err)
 		}
 	}
 
@@ -368,7 +507,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	for _, pf := range plan.Files {
 		f, ok := byPath[pf.Path]
 		if !ok {
-			return nil, false, fmt.Errorf("snapshot %s: file was not copied", pf.Path)
+			return nil, fmt.Errorf("snapshot %s: file was not copied", pf.Path)
 		}
 		files = append(files, f)
 	}
@@ -421,7 +560,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	}
 	d, provOpts, expires, err := begin(start, id, dir, sig, in)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	provOpts.Root, provOpts.Files = root, files
 	d.Scope.ReferenceData = refs.scope()
@@ -621,5 +760,5 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	measureTier2(d, t2, root, triggers)
 	d = finish(d, results, unparsed, expires)
 	nameSnapshot(d, root, false)
-	return d, false, nil
+	return d, nil
 }
