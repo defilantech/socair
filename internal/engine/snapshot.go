@@ -33,6 +33,10 @@ var afterShardCopy func(rel string)
 // planning and preflight checks.
 var beforeFileCopy func(rel string)
 
+// beforeSignaturePreflight is a test hook, called with the directory before
+// a short-volume scan reads a directory signature to choose its refusal.
+var beforeSignaturePreflight func(dir string)
+
 // snapshot copies the artifact into a private, read-only file, hashing the
 // bytes as it copies them, and returns the copy's path, the digest, and a
 // cleanup function.

@@ -3,6 +3,7 @@ package modeldir
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -176,6 +177,16 @@ func (c *Copier) Check(f File) error {
 // opens and validates its source, before it copies the bytes.
 var afterCopyOpen func(rel string)
 
+func removeCopy(dst string, cause error) error {
+	if err := os.Chmod(dst, 0o600); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("%w (clear copy permissions: %v)", cause, err)
+	}
+	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("%w (remove copy: %v)", cause, err)
+	}
+	return cause
+}
+
 // Copy copies f into root, hashing the private copy's bytes while it copies
 // and making the copy read-only before any check reads it. It bounds the copy
 // to the planned size and verifies the source path still names the planned
@@ -198,19 +209,50 @@ func (c *Copier) Copy(f File) (string, int64, error) {
 		err = cerr
 	}
 	if err != nil {
-		_ = os.Remove(dst)
 		return "", 0, err
 	}
 	after, err := c.open(f.Path)
 	if err != nil {
-		_ = os.Remove(dst)
-		return "", 0, err
+		return "", 0, removeCopy(dst, err)
 	}
 	if err := after.Close(); err != nil {
-		_ = os.Remove(dst)
-		return "", 0, err
+		return "", 0, removeCopy(dst, err)
 	}
 	return sha, n, nil
+}
+
+// Read returns the bytes of f, refused if it changed from its planned
+// identity or size, or is longer than maxBytes. It reads through the same
+// contained open as Copy, so a replaced symlink or non-regular file is not
+// followed.
+func (c *Copier) Read(f File, maxBytes int64) ([]byte, error) {
+	want := c.identities[f.Path]
+	if want == nil {
+		return nil, errors.New("file was not in the plan")
+	}
+	fh, err := c.open(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	b, err := io.ReadAll(io.LimitReader(fh, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, fmt.Errorf("file is over %d bytes", maxBytes)
+	}
+	if int64(len(b)) != want.Size() {
+		return nil, fmt.Errorf("file changed since planning: read %d bytes, want %d", len(b), want.Size())
+	}
+	after, err := c.open(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	if err := after.Close(); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // RemoveFile clears the read-only permission on root/rel and removes it, so

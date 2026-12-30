@@ -329,8 +329,25 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		room = os.TempDir()
 	}
 	totalRefusal := diskfree.Need(room, total)
-	if totalRefusal != nil && signatureNeedsTotalRefusal(dir, plan.Files, start) {
-		return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+	var preDec *dirSignatureDecision
+	var preSigRel, preSigHash string
+	preDone := false
+	if totalRefusal != nil {
+		if beforeSignaturePreflight != nil {
+			beforeSignaturePreflight(dir)
+		}
+		preCopier, perr := modeldir.NewCopier(dir, "", plan)
+		if perr != nil {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+		}
+		dec, rel, hash, perr := preflightSignatureDecision(dir, plan.Files, preCopier, start)
+		if perr != nil {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+		}
+		if dec != nil && dec.sig == nil && dec.o.Manifest != nil && dec.o.Manifest.Method == "shards" {
+			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+		}
+		preDec, preSigRel, preSigHash, preDone = dec, rel, hash, true
 	}
 	root, cleanup, err := modeldir.CreateSnapshot(tmpRoot, peak)
 	if err != nil {
@@ -388,7 +405,23 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	// snapshot path. No file comparison runs yet, and its decision is passed
 	// through fallback so verification runs once.
 	lookupFiles := append([]modeldir.File(nil), plan.Files...)
-	sigDec, sigErr := dirSignatureDecisionAt(dir, root, lookupFiles, start)
+	var sigDec *dirSignatureDecision
+	var sigErr error
+	reusePreflight := false
+	if preDone {
+		if preDec == nil {
+			reusePreflight = true
+		} else if preSigRel != "" {
+			if f, ok := byPath[preSigRel]; ok && f.SHA256 == preSigHash {
+				reusePreflight = true
+			}
+		}
+	}
+	if reusePreflight {
+		sigDec = preDec
+	} else {
+		sigDec, sigErr = dirSignatureDecisionAt(dir, root, lookupFiles, start)
+	}
 	if sigErr != nil {
 		if totalRefusal != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)

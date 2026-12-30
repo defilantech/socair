@@ -3,7 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -330,40 +332,48 @@ type dirSignatureDecision struct {
 	notCompared []string
 }
 
-// bundleManifestMethod reads the signed manifest's serialization method from
-// an OMS bundle without verifying it, so a short-volume refusal can be chosen
-// before a keyless verifier is run.
-func bundleManifestMethod(raw []byte) string {
-	var b struct {
-		DSSEEnvelope *struct {
-			Payload string `json:"payload"`
-		} `json:"dsseEnvelope"`
-	}
-	if json.Unmarshal(raw, &b) != nil || b.DSSEEnvelope == nil || b.DSSEEnvelope.Payload == "" {
-		return ""
-	}
-	payload, err := base64.StdEncoding.DecodeString(b.DSSEEnvelope.Payload)
+// decisionForRaw turns signed bundle bytes into the directory signature
+// decision, without reading any model file. It looks up publisher trust and
+// runs oms.Verify exactly once.
+func decisionForRaw(sigRel string, atRoot []string, raw []byte, now time.Time) (*dirSignatureDecision, error) {
+	trust, err := publisherTrust(now)
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	var st struct {
-		Predicate struct {
-			Serialization map[string]any `json:"serialization"`
-		} `json:"predicate"`
+	o := oms.Verify(raw, trust)
+	if !o.Recognized {
+		return nil, nil
 	}
-	if json.Unmarshal(payload, &st) != nil {
-		return ""
+	if o.State != oms.Verified {
+		return &dirSignatureDecision{sig: signatureOf(o, nil, nil, nil)}, nil
 	}
-	m, _ := st.Predicate.Serialization["method"].(string)
-	return m
+	dec := &dirSignatureDecision{o: o, sigRel: sigRel, atRoot: atRoot}
+	dec.manifest, dec.notCompared = o.Manifest.Without(func(p string) bool {
+		_, _, ok := modeldir.DownloadMetadata(p)
+		return ok
+	})
+	return dec, nil
 }
 
-// signatureNeedsTotalRefusal reports whether a directory scan must refuse a
-// short volume against the whole directory size before copying or verifying:
-// a signature would error or its manifest is shards-method. It reads the
-// original signature files without copying them or invoking the keyless
-// verifier.
-func signatureNeedsTotalRefusal(dir string, files []modeldir.File, now time.Time) bool {
+func rawHash(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func readPlannedSignature(dir string, files []modeldir.File, copier *modeldir.Copier, rel, path string) ([]byte, error) {
+	if rel != "" && copier != nil {
+		if f, ok := find(files, rel); ok {
+			return copier.Read(f, oms.MaxBundle)
+		}
+	}
+	return readBundle(path)
+}
+
+// preflightSignatureDecision reads the directory signature from the original
+// files through the planned copier, so it cannot follow a post-plan symlink
+// or block on a non-regular file, and returns the decision and hash of the
+// signature bytes it read. It is used only to order a short-volume refusal.
+func preflightSignatureDecision(dir string, files []modeldir.File, copier *modeldir.Copier, now time.Time) (*dirSignatureDecision, string, string, error) {
 	var atRoot []string
 	for _, n := range dirSignatureNames {
 		if _, ok := find(files, n); ok {
@@ -372,42 +382,45 @@ func signatureNeedsTotalRefusal(dir string, files []modeldir.File, now time.Time
 	}
 	p := strings.TrimSpace(os.Getenv("SOCAIR_OMS_SIGNATURE"))
 	if p != "" {
-		if rel := relInside(dir, p); rel != "" {
-			if _, ok := find(files, rel); ok {
-				p = filepath.Join(dir, filepath.FromSlash(rel))
+		sigRel := relInside(dir, p)
+		path := p
+		if sigRel != "" {
+			if _, ok := find(files, sigRel); ok {
+				path = filepath.Join(dir, filepath.FromSlash(sigRel))
 			}
 		}
-		raw, err := readBundle(p)
+		raw, err := readPlannedSignature(dir, files, copier, sigRel, path)
 		if err != nil {
-			return true
+			return nil, sigRel, "", err
 		}
-		if _, err := publisherTrust(now); err != nil {
-			return true
-		}
-		if !oms.Recognize(raw) {
-			return false
-		}
-		return bundleManifestMethod(raw) == "shards"
+		dec, err := decisionForRaw(sigRel, atRoot, raw, now)
+		return dec, sigRel, rawHash(raw), err
 	}
 	var raw []byte
 	found := 0
+	foundRel := ""
 	for _, n := range atRoot {
-		b, err := readBundle(filepath.Join(dir, filepath.FromSlash(n)))
+		b, err := readPlannedSignature(dir, files, copier, n, filepath.Join(dir, filepath.FromSlash(n)))
 		if err != nil {
-			return true
+			return nil, n, "", err
 		}
 		if oms.Recognize(b) {
 			found++
 			raw = b
+			foundRel = n
 		}
 	}
-	if found != 1 {
-		return false
+	switch found {
+	case 0:
+		return nil, "", "", nil
+	case 1:
+		dec, err := decisionForRaw(foundRel, atRoot, raw, now)
+		return dec, foundRel, rawHash(raw), err
+	default:
+		return &dirSignatureDecision{sig: &provenance.Signature{State: provenance.SignatureUnverified, Format: "OMS",
+			Detail: "two OMS signatures at the directory's root, " + strings.Join(atRoot, " and ") +
+				", and Socair does not choose between them; name the one to verify with SOCAIR_OMS_SIGNATURE"}}, "", "", nil
 	}
-	if _, err := publisherTrust(now); err != nil {
-		return true
-	}
-	return bundleManifestMethod(raw) == "shards"
 }
 
 func dirSignatureDecisionAt(dir, root string, files []modeldir.File, now time.Time) (*dirSignatureDecision, error) {
@@ -452,29 +465,7 @@ func dirSignatureDecisionAt(dir, root string, files []modeldir.File, now time.Ti
 	if err != nil {
 		return nil, err
 	}
-	trust, err := publisherTrust(now)
-	if err != nil {
-		return nil, err
-	}
-	o := oms.Verify(raw, trust)
-	if !o.Recognized {
-		return nil, nil
-	}
-	if o.State != oms.Verified {
-		return &dirSignatureDecision{sig: signatureOf(o, nil, nil, nil)}, nil
-	}
-	dec := &dirSignatureDecision{o: o, sigRel: sigRel, atRoot: atRoot}
-	// The walk does not read download-tool metadata, such as the
-	// .cache/huggingface/ that `hf download --local-dir` writes into the
-	// directory, so the snapshot holds no bytes for a signed file there: it
-	// is left out of the comparison and named, not reported missing. It is
-	// not among the attested files whether it is on disk or not. Every other
-	// signed file is compared.
-	dec.manifest, dec.notCompared = o.Manifest.Without(func(p string) bool {
-		_, _, ok := modeldir.DownloadMetadata(p)
-		return ok
-	})
-	return dec, nil
+	return decisionForRaw(sigRel, atRoot, raw, now)
 }
 
 func (d *dirSignatureDecision) finish(root string, files []modeldir.File) *provenance.Signature {
