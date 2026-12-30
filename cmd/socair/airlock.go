@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ func airlockInit(args []string) error {
 
 func airlockPull(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("exclude", "file", "include", "repo", "revision", "sha256", "store"); err != nil {
+	if err := fs.allow("concurrency", "exclude", "file", "include", "repo", "revision", "sha256", "store"); err != nil {
 		return err
 	}
 	repo, sha, file := fs.val("repo"), fs.val("sha256"), fs.val("file")
@@ -88,17 +89,21 @@ func airlockPull(args []string) error {
 	sel := airlock.Selection{Include: include, Exclude: exclude}
 	if repo == "" || (file != "" && sha == "") {
 		return errors.New("usage: socair airlock pull --repo <org/name> --file <name> --sha256 <hash> [--revision main] [--store <path>]\n" +
-			"       socair airlock pull --repo <org/name> (--revision <commit> | --sha256 <manifest digest>) [--include <glob>]... [--exclude <glob>]... [--store <path>]   whole repo, as a model directory")
+			"       socair airlock pull --repo <org/name> (--revision <commit> | --sha256 <manifest digest>) [--include <glob>]... [--exclude <glob>]... [--concurrency <n>] [--store <path>]   whole repo, as a model directory")
 	}
 	if file != "" && (len(sel.Include) > 0 || len(sel.Exclude) > 0) {
 		return errors.New("--include and --exclude select files from a whole-repo pull; a single-file pull names its file with --file")
+	}
+	opts, err := pullOptions(fs, file)
+	if err != nil {
+		return err
 	}
 	s, err := airlock.Open(storeRoot(fs))
 	if err != nil {
 		return err
 	}
 	if file == "" {
-		ev, staged, err := airlock.PullRepoSelected(context.Background(), s, repo, fs.val("revision"), sha, sel, airlock.DefaultEgressPolicy())
+		ev, staged, err := airlock.PullRepoSelectedWith(context.Background(), s, repo, fs.val("revision"), sha, sel, airlock.DefaultEgressPolicy(), opts)
 		if err != nil {
 			return err
 		}
@@ -116,6 +121,26 @@ func airlockPull(args []string) error {
 	}
 	fmt.Printf("pulled %s from %s at %s\nstaged at %s\n%s", ev.SHA256, repo, revOrMain(fs), dst, scanHint(dst))
 	return nil
+}
+
+// pullOptions parses the whole-repo pull's execution options. The flag wins
+// over SOCAIR_PULL_CONCURRENCY, which internal/airlock reads when no flag is
+// given. --concurrency is refused on a single-file pull rather than ignored.
+func pullOptions(fs *flagSet, file string) (airlock.PullOptions, error) {
+	var opts airlock.PullOptions
+	v, given := fs.vals["concurrency"]
+	if !given {
+		return opts, nil
+	}
+	if file != "" {
+		return opts, errors.New("--concurrency applies to a whole-repo pull; a single-file pull fetches one file")
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return opts, fmt.Errorf("invalid --concurrency %q: must be a positive integer", v)
+	}
+	opts.Concurrency = n
+	return opts, nil
 }
 
 // scanHint is the scan invocation a pull prints for what it staged: the

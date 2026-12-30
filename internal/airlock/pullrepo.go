@@ -21,6 +21,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/defilantech/socair/internal/checks/provenance"
@@ -65,11 +67,50 @@ func PullRepo(ctx context.Context, s *Store, repo, revision, wantDigest string, 
 	return PullRepoSelected(ctx, s, repo, revision, wantDigest, Selection{}, pol)
 }
 
+// DefaultPullConcurrency is how many files a whole-repo pull downloads at
+// once unless --concurrency or SOCAIR_PULL_CONCURRENCY sets another count.
+const DefaultPullConcurrency = 4
+
+// PullOptions configures a whole-repo pull beyond its file selection and
+// egress policy.
+type PullOptions struct {
+	// Concurrency is how many files are fetched at once. Zero uses
+	// SOCAIR_PULL_CONCURRENCY when it names a positive integer, else
+	// DefaultPullConcurrency. One fetches files one at a time in listing
+	// order. The staged tree, manifest digest, provenance manifest, and log
+	// entry are the same for any concurrency.
+	Concurrency int
+}
+
+// concurrency is the number of files a whole-repo pull fetches at once: the
+// option when positive, else SOCAIR_PULL_CONCURRENCY when it names a
+// positive integer, else DefaultPullConcurrency. An invalid value falls back
+// to the default, as an invalid SOCAIR_PULL_TIMEOUT does.
+func (o PullOptions) concurrency() int {
+	if o.Concurrency > 0 {
+		return o.Concurrency
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SOCAIR_PULL_CONCURRENCY"))); err == nil && n > 0 {
+		return n
+	}
+	return DefaultPullConcurrency
+}
+
 // PullRepoSelected is PullRepo carrying only the files sel keeps. The left-out
 // files are never fetched; the staged tree, its manifest digest, and so the
 // attestation subject are the kept files alone, and the provenance manifest
 // and the log name every file left out.
 func PullRepoSelected(ctx context.Context, s *Store, repo, revision, wantDigest string, sel Selection, pol EgressPolicy) (Event, string, error) {
+	return PullRepoSelectedWith(ctx, s, repo, revision, wantDigest, sel, pol, PullOptions{})
+}
+
+// PullRepoSelectedWith is PullRepoSelected with options. Files are fetched
+// opts.concurrency() at a time through pol, hashed while written, and
+// verified against the hub's own hash and size. On the first failure the
+// shared pull context is canceled so in-flight downloads stop promptly, and
+// the refusal names the lowest-index genuine failure: a cancellation another
+// worker saw because of it is never reported instead.
+func PullRepoSelectedWith(ctx context.Context, s *Store, repo, revision, wantDigest string, sel Selection, pol EgressPolicy, opts PullOptions) (Event, string, error) {
 	refuse := func(err error) (Event, string, error) {
 		e := Event{Action: ActionPull, Outcome: OutcomeRefused, Repo: repo, SHA256: normalizeSHA(wantDigest), Detail: err.Error()}
 		if s != nil {
@@ -178,15 +219,14 @@ func PullRepoSelected(ctx context.Context, s *Store, repo, revision, wantDigest 
 	defer removeTree(work)
 	tree := filepath.Join(work, name)
 
+	sums, err := fetchEntries(ctx, client, pol, endpoint, repo, commit, tree, entries, opts.concurrency())
+	if err != nil {
+		return fail(err.Error())
+	}
 	files := make([]modeldir.File, 0, len(entries))
 	var total int64
-	for _, e := range entries {
-		src := endpoint + "/" + repo + "/resolve/" + commit + "/" + escapePath(e.Path)
-		sum, err := fetchVerified(ctx, client, pol, src, filepath.Join(tree, filepath.FromSlash(e.Path)), e)
-		if err != nil {
-			return fail(e.Path + ": " + err.Error())
-		}
-		files = append(files, modeldir.File{Path: e.Path, SHA256: sum, Size: e.Size})
+	for i, e := range entries {
+		files = append(files, modeldir.File{Path: e.Path, SHA256: sums[i], Size: e.Size})
 		total += e.Size
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -406,6 +446,60 @@ func escapePath(p string) string {
 		segs[i] = url.PathEscape(s)
 	}
 	return strings.Join(segs, "/")
+}
+
+// fetchEntries downloads every listed entry into tree, at most workers files
+// at once, and returns each file's SHA-256 by entry index. On the first
+// failure it cancels the shared context so in-flight downloads stop promptly,
+// and returns the error for the lowest entry index that failed on its own: a
+// cancellation caused by another worker's failure is not reported instead.
+func fetchEntries(ctx context.Context, client *http.Client, pol EgressPolicy, endpoint, repo, commit, tree string, entries []treeEntry, workers int) ([]string, error) {
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(entries) {
+		workers = len(entries)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sums := make([]string, len(entries))
+	errs := make([]error, len(entries))
+	var next atomic.Int64
+	var trigger sync.Once
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(entries) {
+					return
+				}
+				e := entries[i]
+				src := endpoint + "/" + repo + "/resolve/" + commit + "/" + escapePath(e.Path)
+				sum, err := fetchVerified(ctx, client, pol, src, filepath.Join(tree, filepath.FromSlash(e.Path)), e)
+				if err != nil {
+					errs[i] = err
+					trigger.Do(cancel)
+					return
+				}
+				sums[i] = sum
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("%s: %w", entries[i].Path, err)
+		}
+	}
+	for i, err := range errs {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", entries[i].Path, err)
+		}
+	}
+	return sums, nil
 }
 
 // fetchVerified downloads one file to dst, hashing while writing, and keeps
