@@ -776,9 +776,10 @@ func TestPullRepoGenuineStallBeatsLaterCancellation(t *testing.T) {
 }
 
 // The stall timer snapshots shared liveness before publishing the stall
-// state: a cancellation between the decision and the publication cannot turn
-// a genuine first stall into a cancellation effect. Falsification: publish
-// the stall before reading shared liveness and the refusal loses "stalled".
+// state under the reader's lock: a cancellation between the decision and
+// the publication cannot turn a genuine first stall into a cancellation
+// effect, because classification waits for the decided state. Falsification:
+// decide liveness after the hook and the refusal loses "stalled".
 func TestPullRepoStallDecisionPrecedesLaterCancellation(t *testing.T) {
 	t.Setenv("SOCAIR_EGRESS", "")
 	t.Setenv("SOCAIR_PULL_CONCURRENCY", "")
@@ -815,6 +816,56 @@ func TestPullRepoStallDecisionPrecedesLaterCancellation(t *testing.T) {
 	_, _, err := PullRepo(ctx, s, "org/tiny", hubCommit, "", pol)
 	if err == nil || !strings.Contains(err.Error(), "a.bin") || !strings.Contains(err.Error(), "stalled") {
 		t.Fatalf("want the genuine stall naming a.bin, got %v", err)
+	}
+}
+
+// The first stall decision wins: a later callback cannot overwrite it, a
+// positive read after the decision cannot reset the timer into another
+// decision, snapshot reads one consistent state, and a stopped reader never
+// reports a stall.
+func TestPullStallReaderFirstDecisionWins(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := newPullStallReader(strings.NewReader("x"), time.Hour, ctx, func() {})
+	s.fire()
+	buf := make([]byte, 1)
+	if n, err := s.Read(buf); n != 1 || err != nil {
+		t.Fatalf("read after decision: n=%d err=%v", n, err)
+	}
+	cancel()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.fire()
+		}()
+		go func() {
+			defer wg.Done()
+			if st, first := s.snapshot(); !st || !first {
+				t.Errorf("later callback overwrote the first decision: stalled=%v first=%v", st, first)
+			}
+		}()
+	}
+	wg.Wait()
+	if st, first := s.snapshot(); !st || !first {
+		t.Fatalf("stall while shared was live: stalled=%v first=%v", st, first)
+	}
+	s.stop()
+
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	s2 := newPullStallReader(strings.NewReader(""), time.Hour, cctx, func() {})
+	s2.fire()
+	if st, first := s2.snapshot(); !st || first {
+		t.Fatalf("stall after cancel: stalled=%v first=%v", st, first)
+	}
+	s2.stop()
+
+	s3 := newPullStallReader(strings.NewReader(""), time.Hour, context.Background(), func() {})
+	s3.stop()
+	s3.fire()
+	if st, _ := s3.snapshot(); st {
+		t.Fatal("a stopped reader must not report a stall")
 	}
 }
 

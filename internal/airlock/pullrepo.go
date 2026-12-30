@@ -573,49 +573,82 @@ func fetchError(shared context.Context, stalled, stalledFirst bool, budget time.
 type stallDecisionHookKey struct{}
 
 // pullStallReader cancels the request when no bytes arrive for the budget.
-// One atomic state records both that the timer fired and whether the shared
-// pull context was live at that instant, so classification cannot observe a
-// stall before its liveness is settled.
+// One mutex serializes the timer decision with classification: the timer
+// snapshots shared liveness and publishes both facts in one state before
+// canceling the request, and the first decision wins over any later callback.
 type pullStallReader struct {
 	r      io.Reader
 	budget time.Duration
 	timer  *time.Timer
 	shared context.Context
 	cancel context.CancelFunc
-	// state: 0 none, 1 stalled while shared was live, 2 stalled after cancel.
-	state atomic.Int32
+
+	mu      sync.Mutex
+	state   int32 // 0 none, 1 stalled while shared was live, 2 stalled after cancel
+	decided bool
+	stopped bool
 }
 
 func newPullStallReader(r io.Reader, budget time.Duration, shared context.Context, cancel context.CancelFunc) *pullStallReader {
 	s := &pullStallReader{r: r, budget: budget, shared: shared, cancel: cancel}
-	s.timer = time.AfterFunc(budget, func() {
-		st := int32(1)
-		if s.shared.Err() != nil {
-			st = 2
-		}
-		if f, ok := s.shared.Value(stallDecisionHookKey{}).(func(context.Context)); ok && f != nil {
-			f(s.shared)
-		}
-		s.state.Store(st)
-		s.cancel()
-	})
+	s.timer = time.AfterFunc(budget, s.fire)
 	return s
+}
+
+// fire is the timer callback. It holds mu while deciding and publishing the
+// stall state, so a classification cannot observe a stall with its liveness
+// unsettled, and a shared cancellation cannot let classification pass while
+// the decision is pending. Later callbacks cannot overwrite the first
+// decision.
+func (s *pullStallReader) fire() {
+	s.mu.Lock()
+	if s.stopped || s.decided {
+		s.mu.Unlock()
+		return
+	}
+	st := int32(1)
+	if s.shared.Err() != nil {
+		st = 2
+	}
+	if f, ok := s.shared.Value(stallDecisionHookKey{}).(func(context.Context)); ok && f != nil {
+		f(s.shared)
+	}
+	s.state = st
+	s.decided = true
+	s.mu.Unlock()
+	s.cancel()
 }
 
 func (s *pullStallReader) Read(p []byte) (int, error) {
 	n, err := s.r.Read(p)
+	s.mu.Lock()
 	if err != nil {
 		s.timer.Stop()
-	} else if n > 0 {
+	} else if n > 0 && !s.decided && !s.stopped {
 		s.timer.Reset(s.budget)
 	}
+	s.mu.Unlock()
 	return n, err
 }
 
-func (s *pullStallReader) stop()         { s.timer.Stop() }
-func (s *pullStallReader) stalled() bool { return s.state.Load() != 0 }
-func (s *pullStallReader) stalledFirst() bool {
-	return s.state.Load() == 1
+func (s *pullStallReader) stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.timer.Stop()
+	s.mu.Unlock()
+}
+
+// snapshot returns the decided stall state in one consistent read.
+func (s *pullStallReader) snapshot() (stalled, stalledFirst bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.state {
+	case 1:
+		return true, true
+	case 2:
+		return true, false
+	}
+	return false, false
 }
 
 // fetchEntries downloads every listed entry into tree, at most workers files
@@ -731,7 +764,8 @@ func fetchVerified(ctx context.Context, client *http.Client, pol EgressPolicy, s
 	}
 	if err != nil {
 		runFetchErrorHook(ctx)
-		return "", fetchError(ctx, body.stalled(), body.stalledFirst(), pol.Timeout, err)
+		stalled, stalledFirst := body.snapshot()
+		return "", fetchError(ctx, stalled, stalledFirst, pol.Timeout, err)
 	}
 	if n != e.Size {
 		return "", fmt.Errorf("the hub listed %d bytes but served %d", e.Size, n)
