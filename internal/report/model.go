@@ -499,9 +499,10 @@ type Identity struct {
 	ChatTemplateSHA256 string
 	Split              string
 	Files              []ArtifactFile
-	// TokenizerSHA256 identifies the tokenizer: the SHA-256 of tokenizer.json
-	// for a model directory, of the vocabulary (tokens in id order,
-	// NUL-terminated) for a GGUF.
+	// TokenizerSHA256 identifies the tokenizer: the SHA-256 of the tokenizer
+	// file read (tokenizer.json, tekken.json, or tokenizer.model) for a model
+	// directory, of the vocabulary (tokens in id order, NUL-terminated) for a
+	// GGUF.
 	TokenizerSHA256 string
 }
 

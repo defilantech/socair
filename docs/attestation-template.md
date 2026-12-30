@@ -44,7 +44,7 @@ This document is the artifact a security buyer files. Fill the bracketed fields 
 | File size (bytes) | `[size_bytes]` |
 | Quantization, declared | `[quant_declared]` |
 | Quantization, observed weight layout | `[quant_observed]` |
-| Tokenizer version hash | `[tokenizer_hash]` (SHA-256 of `tokenizer.json` for a model directory; of the vocabulary, tokens in id order, for a GGUF) |
+| Tokenizer version hash | `[tokenizer_hash]` (SHA-256 of `tokenizer.json`, `tekken.json`, or `tokenizer.model` for a model directory; of the vocabulary, tokens in id order, for a GGUF) |
 | Chat-template version hash | `[chat_template_hash]` |
 | License | `[license id and name / the sources disagree / not identified / none stated]` |
 | License statements | `[source, what it says, identified as, per statement: model card license, license_name, license_link; each top-level LICENSE file; GGUF general.license keys; a declared base model's publisher license]` |

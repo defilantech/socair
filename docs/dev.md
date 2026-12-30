@@ -81,9 +81,11 @@ artifact:
   `trust_remote_code` (CVE-2026-5241), is a LEAD.
 - The tokenizer is inspected from `tokenizer.json`, `tokenizer_config.json`,
   `special_tokens_map.json`, and the special-token ids in `config.json` and
-  `generation_config.json` (`tokenizer.InspectHF`): inconsistent tables FAIL,
-  injected text LEADs, and a repo with no `tokenizer.json` is NOT_TESTED.
-  `artifact.tokenizer_hash` is the SHA-256 of `tokenizer.json`.
+  `generation_config.json`; a directory with no `tokenizer.json` is read from
+  its top-level `tekken.json` or `tokenizer.model` instead
+  (`tokenizer.InspectDir`): inconsistent tables FAIL,
+  injected text LEADs, and a repo with none of those files is NOT_TESTED.
+  `artifact.tokenizer_hash` is the SHA-256 of the tokenizer file read.
 - An adapter (`adapter_config.json`) names its base model as a separate
   artifact that needs its own attestation.
 - `airlock pull --repo` (pinned to a commit or digest) stages a whole repo,

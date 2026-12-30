@@ -123,7 +123,7 @@ func scanDirSnapshot(dir string, start time.Time, refs *references, in Inputs, t
 		unparsed = append(unparsed, "base model "+base+": an adapter runs only on its base, which is a separate artifact and needs its own attestation")
 	}
 
-	tok := tokenizer.InspectHF(root, files)
+	tok := tokenizer.InspectDir(root, files)
 	id.TokenizerSHA256 = tok.Hash
 
 	var sig *provenance.Signature

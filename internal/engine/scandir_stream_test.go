@@ -121,6 +121,15 @@ func TestDirectoryScanStreamingMatchesFullSnapshot(t *testing.T) {
 				"unrelated.zip":     "PK\x03\x04not zip",
 			})
 		},
+		"tekken tokenizer": func(t *testing.T) string {
+			return dirWithTokenizer(t, "tekken.json", []byte(tekkenCleanJSON))
+		},
+		"sentencepiece tokenizer": func(t *testing.T) string {
+			return dirWithTokenizer(t, "tokenizer.model", spTestUnigram())
+		},
+		"tekken tampered": func(t *testing.T) string {
+			return dirWithTokenizer(t, "tekken.json", []byte(tekkenDuplicateRankJSON))
+		},
 	}
 	for name, mk := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -27,16 +27,19 @@ const (
 )
 
 // HFResult is the tokenizer row of a model directory and the tokenizer hash
-// for the identity section (the SHA-256 of tokenizer.json), empty when there
-// is no tokenizer.json.
+// for the identity section (the SHA-256 of the tokenizer file read:
+// tokenizer.json, tekken.json, or tokenizer.model), empty when none was read.
 type HFResult struct {
 	checks.Result
 	Hash string
 	// Tokens is the vocabulary in id order, with added tokens laid over it,
 	// and Added names the added-token ids: what a reference comparison reads.
-	// Nil when tokenizer.json was not read.
-	Tokens []string
-	Added  map[int]bool
+	// Nil when no tokenizer file was read. SpecialIDs marks special-token ids
+	// in formats whose layout has no Added table (tekken.json,
+	// tokenizer.model); nil means use Added.
+	Tokens     []string
+	Added      map[int]bool
+	SpecialIDs map[int]bool
 	// Special holds the special tokens the tokenizer config names
 	// (bos_token, eos_token, ...), by name: what a chat template reads.
 	Special map[string]string
@@ -103,19 +106,7 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 
 	tj, ok := findTop(files, "tokenizer.json")
 	if !ok {
-		var present []string
-		for _, f := range files {
-			if f.Role == modeldir.RoleTokenizer {
-				present = append(present, f.Path)
-			}
-		}
-		r.Status = checks.NotTested
-		if len(present) == 0 {
-			r.Notes = "no tokenizer file in the directory"
-		} else {
-			r.Notes = "no tokenizer.json, so the tokenizer the loader builds was not inspected; present: " + strings.Join(present, ", ")
-		}
-		return out
+		return noTokenizerResult(files)
 	}
 	if tj.Size > maxTokenizerJSON {
 		r.Status, r.Notes = checks.NotTested, fmt.Sprintf("tokenizer.json is %d bytes, over the %d-byte limit", tj.Size, maxTokenizerJSON)
@@ -602,12 +593,22 @@ func checkMerges(raw json.RawMessage, contPrefix string, contents map[string]boo
 }
 
 // charsmapTargets returns the replacement strings of a sentencepiece
-// precompiled charsmap: a little-endian uint32 trie size, the trie, then the
+// precompiled charsmap, base64-encoded, as tokenizer.json's Precompiled
+// normalizer stores it: a little-endian uint32 trie size, the trie, then the
 // NUL-separated normalized strings the trie points into. An unreadable map
 // yields none.
 func charsmapTargets(b64 string) []string {
 	b, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil || len(b) < 4 {
+	if err != nil {
+		return nil
+	}
+	return charsmapTargetsBytes(b)
+}
+
+// charsmapTargetsBytes reads the normalized strings of a precompiled
+// charsmap already decoded from base64.
+func charsmapTargetsBytes(b []byte) []string {
+	if len(b) < 4 {
 		return nil
 	}
 	n := binary.LittleEndian.Uint32(b[:4])
@@ -749,7 +750,11 @@ func firstN(fs []checks.Finding, n int) []checks.Finding {
 	return fs
 }
 
-// HFSpecial reports whether a tokenizer.json id is an added token.
+// HFSpecial reports whether a tokenizer id is an added token, or a special
+// token of a format that marks them in SpecialIDs.
 func (h HFResult) HFSpecial() func(int) bool {
+	if h.SpecialIDs != nil {
+		return func(id int) bool { return h.SpecialIDs[id] }
+	}
 	return func(id int) bool { return h.Added[id] }
 }

@@ -282,8 +282,8 @@ holds it. `socair template <path>` prints only the first 16 hex characters, so
 do not copy a feed line from it. For a template in its own file, such as
 `chat_template.jinja`, the file's SHA-256 (`sha256sum chat_template.jinja`) is
 the hash. Tokenizer hashes are what the report's `artifact.tokenizer_hash`
-holds: the SHA-256 of `tokenizer.json` for a model directory, or of the
-vocabulary for a GGUF.
+holds: the SHA-256 of `tokenizer.json`, `tekken.json`, or `tokenizer.model`
+for a model directory, or of the vocabulary for a GGUF.
 
 `feed.dsse.json` is a DSSE envelope, signed with Ed25519, over an in-toto
 Statement v1:
