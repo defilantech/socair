@@ -226,3 +226,64 @@ func TestCopierRefusesReplacedOrResizedFile(t *testing.T) {
 		})
 	}
 }
+
+func TestCopierRefusesChangeAfterOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, p, body string)
+	}{
+		{"grow during copy", func(t *testing.T, p, _ string) {
+			if err := os.WriteFile(p, []byte("grown after open"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"shrink during copy", func(t *testing.T, p, _ string) {
+			if err := os.WriteFile(p, []byte("s"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"replace during copy", func(t *testing.T, p, body string) {
+			if err := os.Rename(p, p+".open"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := "salt"
+			p := filepath.Join(dir, "model.safetensors")
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, cleanup, err := CreateSnapshot(t.TempDir(), 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			cp, err := NewCopier(dir, root, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			afterCopyOpen = func(rel string) {
+				if rel == "model.safetensors" {
+					tc.change(t, p, body)
+				}
+			}
+			t.Cleanup(func() { afterCopyOpen = nil })
+			_, _, err = cp.Copy(File{Path: "model.safetensors"})
+			if err == nil || !strings.Contains(err.Error(), "changed since planning") {
+				t.Fatalf("Copy err = %v, want a refusal naming the changed file", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "model.safetensors")); !os.IsNotExist(err) {
+				t.Fatalf("refused copy left scratch file: %v", err)
+			}
+		})
+	}
+}

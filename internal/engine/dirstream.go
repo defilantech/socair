@@ -329,6 +329,9 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		room = os.TempDir()
 	}
 	totalRefusal := diskfree.Need(room, total)
+	if totalRefusal != nil && signatureNeedsTotalRefusal(dir, plan.Files, start) {
+		return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+	}
 	root, cleanup, err := modeldir.CreateSnapshot(tmpRoot, peak)
 	if err != nil {
 		var short *diskfree.ShortError

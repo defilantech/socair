@@ -172,15 +172,45 @@ func (c *Copier) Check(f File) error {
 	return fh.Close()
 }
 
+// afterCopyOpen is a test hook called with the relative path after Copy
+// opens and validates its source, before it copies the bytes.
+var afterCopyOpen func(rel string)
+
 // Copy copies f into root, hashing the private copy's bytes while it copies
-// and making the copy read-only before any check reads it.
+// and making the copy read-only before any check reads it. It bounds the copy
+// to the planned size and verifies the source path still names the planned
+// file afterward.
 func (c *Copier) Copy(f File) (string, int64, error) {
+	want := c.identities[f.Path]
+	if want == nil {
+		return "", 0, errors.New("file was not in the plan")
+	}
 	fh, err := c.open(f.Path)
 	if err != nil {
 		return "", 0, err
 	}
-	defer fh.Close()
-	return copyOpenHashed(fh, filepath.Join(c.root, filepath.FromSlash(f.Path)))
+	if afterCopyOpen != nil {
+		afterCopyOpen(f.Path)
+	}
+	dst := filepath.Join(c.root, filepath.FromSlash(f.Path))
+	sha, n, err := copyOpenHashedLimit(fh, dst, want.Size())
+	if cerr := fh.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+		return "", 0, err
+	}
+	after, err := c.open(f.Path)
+	if err != nil {
+		_ = os.Remove(dst)
+		return "", 0, err
+	}
+	if err := after.Close(); err != nil {
+		_ = os.Remove(dst)
+		return "", 0, err
+	}
+	return sha, n, nil
 }
 
 // RemoveFile clears the read-only permission on root/rel and removes it, so

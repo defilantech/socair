@@ -441,6 +441,13 @@ func copyHashed(src, dst string) (string, int64, error) {
 }
 
 func copyOpenHashed(in *os.File, dst string) (string, int64, error) {
+	return copyOpenHashedLimit(in, dst, -1)
+}
+
+// copyOpenHashedLimit copies in into dst, hashing while copying. A limit
+// below zero copies the whole file. For a planned limit it reads at most one
+// byte beyond it and refuses a file that was resized during the copy.
+func copyOpenHashedLimit(in *os.File, dst string, limit int64) (string, int64, error) {
 	fi, err := in.Stat()
 	if err != nil {
 		return "", 0, err
@@ -455,16 +462,34 @@ func copyOpenHashed(in *os.File, dst string) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	fail := func(err error) (string, int64, error) {
+		_ = os.Remove(dst)
+		return "", 0, err
+	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, h), in)
+	var r io.Reader = in
+	if limit >= 0 {
+		r = io.LimitReader(in, limit+1)
+	}
+	n, err := io.Copy(io.MultiWriter(out, h), r)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", 0, err
+		return fail(err)
+	}
+	if limit >= 0 {
+		if n != limit {
+			return fail(fmt.Errorf("file changed since planning: copied %d bytes, want %d", n, limit))
+		}
+		if fi2, err := in.Stat(); err != nil {
+			return fail(err)
+		} else if fi2.Size() != limit {
+			return fail(fmt.Errorf("file changed since planning: size %d to %d", limit, fi2.Size()))
+		}
 	}
 	if err := os.Chmod(dst, 0o400); err != nil {
-		return "", 0, err
+		return fail(err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }

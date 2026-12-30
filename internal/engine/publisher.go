@@ -330,6 +330,86 @@ type dirSignatureDecision struct {
 	notCompared []string
 }
 
+// bundleManifestMethod reads the signed manifest's serialization method from
+// an OMS bundle without verifying it, so a short-volume refusal can be chosen
+// before a keyless verifier is run.
+func bundleManifestMethod(raw []byte) string {
+	var b struct {
+		DSSEEnvelope *struct {
+			Payload string `json:"payload"`
+		} `json:"dsseEnvelope"`
+	}
+	if json.Unmarshal(raw, &b) != nil || b.DSSEEnvelope == nil || b.DSSEEnvelope.Payload == "" {
+		return ""
+	}
+	payload, err := base64.StdEncoding.DecodeString(b.DSSEEnvelope.Payload)
+	if err != nil {
+		return ""
+	}
+	var st struct {
+		Predicate struct {
+			Serialization map[string]any `json:"serialization"`
+		} `json:"predicate"`
+	}
+	if json.Unmarshal(payload, &st) != nil {
+		return ""
+	}
+	m, _ := st.Predicate.Serialization["method"].(string)
+	return m
+}
+
+// signatureNeedsTotalRefusal reports whether a directory scan must refuse a
+// short volume against the whole directory size before copying or verifying:
+// a signature would error or its manifest is shards-method. It reads the
+// original signature files without copying them or invoking the keyless
+// verifier.
+func signatureNeedsTotalRefusal(dir string, files []modeldir.File, now time.Time) bool {
+	var atRoot []string
+	for _, n := range dirSignatureNames {
+		if _, ok := find(files, n); ok {
+			atRoot = append(atRoot, n)
+		}
+	}
+	p := strings.TrimSpace(os.Getenv("SOCAIR_OMS_SIGNATURE"))
+	if p != "" {
+		if rel := relInside(dir, p); rel != "" {
+			if _, ok := find(files, rel); ok {
+				p = filepath.Join(dir, filepath.FromSlash(rel))
+			}
+		}
+		raw, err := readBundle(p)
+		if err != nil {
+			return true
+		}
+		if _, err := publisherTrust(now); err != nil {
+			return true
+		}
+		if !oms.Recognize(raw) {
+			return false
+		}
+		return bundleManifestMethod(raw) == "shards"
+	}
+	var raw []byte
+	found := 0
+	for _, n := range atRoot {
+		b, err := readBundle(filepath.Join(dir, filepath.FromSlash(n)))
+		if err != nil {
+			return true
+		}
+		if oms.Recognize(b) {
+			found++
+			raw = b
+		}
+	}
+	if found != 1 {
+		return false
+	}
+	if _, err := publisherTrust(now); err != nil {
+		return true
+	}
+	return bundleManifestMethod(raw) == "shards"
+}
+
 func dirSignatureDecisionAt(dir, root string, files []modeldir.File, now time.Time) (*dirSignatureDecision, error) {
 	var atRoot []string
 	for _, n := range dirSignatureNames {

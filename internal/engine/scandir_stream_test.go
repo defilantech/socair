@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/defilantech/socair/internal/checks/inventory"
 	"github.com/defilantech/socair/internal/diskfree"
 	"github.com/defilantech/socair/internal/gguf/gguftest"
 	"github.com/defilantech/socair/internal/modeldir"
@@ -517,13 +518,7 @@ func TestDirectoryStreamShardsSignatureVerifiesOnce(t *testing.T) {
 		t.Skip("shell counter helper")
 	}
 	keylessEnv(t, "verified")
-	count := filepath.Join(t.TempDir(), "calls")
-	script := filepath.Join(t.TempDir(), "verifier.sh")
-	body := "#!/bin/sh\n/bin/cat >/dev/null\nprintf 'x\\n' >> '" + count + "'\n" +
-		"printf '%s\\n' '{\"state\":\"verified\",\"signer\":\"releases@example.com (https://issuer.example)\",\"detail\":\"fake verified\"}'\n"
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	script, count := countingVerifier(t)
 	t.Setenv("SOCAIR_SIGSTORE_VERIFIER", script)
 	dir := vectorCopy(t, "keyless")
 	writeKeylessShardsBundle(t, dir)
@@ -601,97 +596,170 @@ func TestDirectoryStreamRefusesOversizedReplacement(t *testing.T) {
 	}
 }
 
-func TestDirectoryStreamOMSShardsRefusesShortVolumeLikeFull(t *testing.T) {
-	keylessEnv(t, "verified")
-	dir := vectorCopy(t, "keyless")
-	writeKeylessShardsBundle(t, dir)
-	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
-		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
-	for _, name := range []string{"model-a.safetensors", "model-b.safetensors"} {
-		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
-			t.Fatal(err)
-		}
+func countingVerifier(t *testing.T) (script, count string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell counter helper")
 	}
-	plan, err := modeldir.PlanDir(dir)
+	count = filepath.Join(t.TempDir(), "calls")
+	script = filepath.Join(t.TempDir(), "verifier.sh")
+	body := "#!/bin/sh\n/bin/cat >/dev/null\nprintf 'x\\n' >> '" + count + "'\n" +
+		"printf '%s\\n' '{\"state\":\"verified\",\"signer\":\"releases@example.com (https://issuer.example)\",\"detail\":\"fake verified\"}'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(count, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return script, count
+}
+
+func verifierCalls(t *testing.T, count string) int {
+	t.Helper()
+	b, err := os.ReadFile(count)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var total, retained, maxShard int64
-	for _, f := range plan.Files {
-		total += f.Size
-		if streamRetains(dir, f) {
-			retained += f.Size
-		} else if f.Size > maxShard {
-			maxShard = f.Size
-		}
-	}
-	peak := retained + maxShard
-	if peak >= total {
-		t.Fatalf("fixture peak %d must be less than total %d", peak, total)
-	}
-	prev := diskfree.Available
-	t.Cleanup(func() { diskfree.Available = prev })
-	diskfree.Available = func(string) (uint64, bool) { return uint64(peak), true }
+	return strings.Count(string(b), "x")
+}
 
-	_, streamErr := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
-	_, fullErr := scanDirFull(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
-	if streamErr == nil || fullErr == nil {
-		t.Fatalf("stream err=%v full err=%v, want both refused", streamErr, fullErr)
-	}
-	if streamErr.Error() != fullErr.Error() {
-		t.Fatalf("stream refusal %q differs from full %q", streamErr, fullErr)
-	}
-	var short *diskfree.ShortError
-	if !errors.As(streamErr, &short) || !strings.Contains(streamErr.Error(), "SOCAIR_SCAN_TMP") {
-		t.Fatalf("err = %v, want a refusal naming SOCAIR_SCAN_TMP", streamErr)
+func TestDirectoryStreamOMSShardsRefusesShortVolumeLikeFull(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		below uint64
+	}{
+		{"free at peak", 0},
+		{"free below peak", 1},
+		{"free well below peak", 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keylessEnv(t, "verified")
+			script, count := countingVerifier(t)
+			t.Setenv("SOCAIR_SIGSTORE_VERIFIER", script)
+			scratch := t.TempDir()
+			t.Setenv("SOCAIR_SCAN_TMP", scratch)
+			dir := vectorCopy(t, "keyless")
+			writeKeylessShardsBundle(t, dir)
+			body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+				{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+			for _, name := range []string{"model-a.safetensors", "model-b.safetensors"} {
+				if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan, err := modeldir.PlanDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var total, retained, maxShard int64
+			for _, f := range plan.Files {
+				total += f.Size
+				if streamRetains(dir, f) {
+					retained += f.Size
+				} else if f.Size > maxShard {
+					maxShard = f.Size
+				}
+			}
+			peak := retained + maxShard
+			if peak >= total || uint64(peak) <= tc.below {
+				t.Fatalf("fixture peak %d total %d cannot test below %d", peak, total, tc.below)
+			}
+			prev := diskfree.Available
+			t.Cleanup(func() { diskfree.Available = prev })
+			diskfree.Available = func(string) (uint64, bool) { return uint64(peak) - tc.below, true }
+			copies := 0
+			beforeFileCopy = func(string) { copies++ }
+			t.Cleanup(func() { beforeFileCopy = nil })
+
+			_, streamErr := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+			if copies != 0 || verifierCalls(t, count) != 0 {
+				t.Fatalf("stream refusal copied %d file(s) and ran the verifier %d time(s), want 0", copies, verifierCalls(t, count))
+			}
+			if left, _ := os.ReadDir(scratch); len(left) != 0 {
+				t.Fatalf("scratch left behind after refusal: %v", left)
+			}
+			_, fullErr := scanDirFull(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+			if streamErr == nil || fullErr == nil {
+				t.Fatalf("stream err=%v full err=%v, want both refused", streamErr, fullErr)
+			}
+			if streamErr.Error() != fullErr.Error() {
+				t.Fatalf("stream refusal %q differs from full %q", streamErr, fullErr)
+			}
+			var short *diskfree.ShortError
+			if !errors.As(streamErr, &short) || !strings.Contains(streamErr.Error(), "SOCAIR_SCAN_TMP") {
+				t.Fatalf("err = %v, want a refusal naming SOCAIR_SCAN_TMP", streamErr)
+			}
+		})
 	}
 }
 
 func TestDirectoryStreamSignatureErrorRefusesShortVolumeLikeFull(t *testing.T) {
-	publisherEnv(t, "", "")
-	badKeys := filepath.Join(t.TempDir(), "missing.pub")
-	t.Setenv("SOCAIR_PUBLISHER_KEYS", badKeys)
-	dir := modelRepo(t, nil)
-	sig, err := os.ReadFile(filepath.Join(omsVectors, "key256", "model.sig"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "model.sig"), sig, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
-		{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
-	if err := os.WriteFile(filepath.Join(dir, "model-b.safetensors"), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := modeldir.PlanDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var total, retained, maxShard int64
-	for _, f := range plan.Files {
-		total += f.Size
-		if streamRetains(dir, f) {
-			retained += f.Size
-		} else if f.Size > maxShard {
-			maxShard = f.Size
-		}
-	}
-	peak := retained + maxShard
-	if peak >= total {
-		t.Fatalf("fixture peak %d must be less than total %d", peak, total)
-	}
-	prev := diskfree.Available
-	t.Cleanup(func() { diskfree.Available = prev })
-	diskfree.Available = func(string) (uint64, bool) { return uint64(peak), true }
+	for _, tc := range []struct {
+		name  string
+		below uint64
+	}{
+		{"free at peak", 0},
+		{"free below peak", 1},
+		{"free well below peak", 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publisherEnv(t, "", "")
+			badKeys := filepath.Join(t.TempDir(), "missing.pub")
+			t.Setenv("SOCAIR_PUBLISHER_KEYS", badKeys)
+			scratch := t.TempDir()
+			t.Setenv("SOCAIR_SCAN_TMP", scratch)
+			dir := modelRepo(t, nil)
+			sig, err := os.ReadFile(filepath.Join(omsVectors, "key256", "model.sig"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "model.sig"), sig, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			body := safetensorstest.BuildWithDataLen(nil, []safetensorstest.TensorSpec{
+				{Name: "w", Start: 0, End: 64, Dtype: "F32", Shape: []int64{16}}}, 4096)
+			if err := os.WriteFile(filepath.Join(dir, "model-b.safetensors"), body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := modeldir.PlanDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var total, retained, maxShard int64
+			for _, f := range plan.Files {
+				total += f.Size
+				if streamRetains(dir, f) {
+					retained += f.Size
+				} else if f.Size > maxShard {
+					maxShard = f.Size
+				}
+			}
+			peak := retained + maxShard
+			if peak >= total || uint64(peak) <= tc.below {
+				t.Fatalf("fixture peak %d total %d cannot test below %d", peak, total, tc.below)
+			}
+			prev := diskfree.Available
+			t.Cleanup(func() { diskfree.Available = prev })
+			diskfree.Available = func(string) (uint64, bool) { return uint64(peak) - tc.below, true }
+			copies := 0
+			beforeFileCopy = func(string) { copies++ }
+			t.Cleanup(func() { beforeFileCopy = nil })
 
-	_, streamErr := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
-	_, fullErr := scanDirFull(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
-	if streamErr == nil || fullErr == nil {
-		t.Fatalf("stream err=%v full err=%v, want both refused", streamErr, fullErr)
-	}
-	if streamErr.Error() != fullErr.Error() {
-		t.Fatalf("stream refusal %q differs from full %q", streamErr, fullErr)
+			_, streamErr := scanDir(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+			if copies != 0 {
+				t.Fatalf("stream refusal copied %d file(s), want 0", copies)
+			}
+			if left, _ := os.ReadDir(scratch); len(left) != 0 {
+				t.Fatalf("scratch left behind after refusal: %v", left)
+			}
+			_, fullErr := scanDirFull(dir, parityStart(), &references{}, Inputs{noEnv: true}, nil, nil)
+			if streamErr == nil || fullErr == nil {
+				t.Fatalf("stream err=%v full err=%v, want both refused", streamErr, fullErr)
+			}
+			if streamErr.Error() != fullErr.Error() {
+				t.Fatalf("stream refusal %q differs from full %q", streamErr, fullErr)
+			}
+		})
 	}
 }
 
@@ -711,5 +779,36 @@ func TestIndexShardRefsRestrictsHeaderCapture(t *testing.T) {
 		if !want[rel] {
 			t.Fatalf("indexShardRefs included %q, want only %v", rel, want)
 		}
+	}
+}
+
+func TestCaptureBeforeOnlyReadsIndexedShards(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), safetensorstest.Clean(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unrelated.safetensors"), []byte("not safetensors"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &dirCap{
+		streaming:   true,
+		wantIndex:   true,
+		indexNeeded: map[string]bool{"model.safetensors": true},
+		indexHeads:  map[string]indexShardCapture{},
+		listing:     map[string]inventory.RepoEntry{},
+	}
+	at := func(f modeldir.File) string { return filepath.Join(dir, filepath.FromSlash(f.Path)) }
+	for _, f := range []modeldir.File{
+		{Path: "model.safetensors", Role: modeldir.RoleWeights},
+		{Path: "unrelated.safetensors", Role: modeldir.RoleWeights},
+	} {
+		c.captureBefore(f, at, &fileOutcome{})
+	}
+	if _, ok := c.indexHeads["unrelated.safetensors"]; ok {
+		t.Fatal("captureBefore read the header of an unrelated file")
+	}
+	cap, ok := c.indexHeads["model.safetensors"]
+	if !ok || cap.err != nil || len(cap.tensors) == 0 {
+		t.Fatalf("captureBefore indexed shard = %+v, ok=%v; want its tensor names", cap, ok)
 	}
 }
