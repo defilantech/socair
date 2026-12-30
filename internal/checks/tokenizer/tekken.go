@@ -412,20 +412,25 @@ func isJSONNull(raw json.RawMessage) bool {
 
 // tekkenPatternValid reports whether a tekken config.pattern is accepted by
 // the fancy-regex dialect tiktoken compiles: Go's RE2 parser checks the
-// syntax after lookaround groups become non-capturing groups, non-repeatable
+// syntax after lookaround groups become non-capturing groups; non-repeatable
 // lookaround, inline flag directives, and empty noncapturing groups reject a
-// following quantifier, including through nested noncapturing groups, valid
-// repeat braces after a non-repeatable group reject, and numeric escapes are
-// rejected conservatively because Go reads octal where fancy-regex reads
+// following quantifier; nonrepeatable children propagate conservatively
+// through noncapturing groups while empty children are filtered; valid repeat
+// braces after a non-repeatable group reject; and numeric escapes are rejected
+// conservatively because Go reads octal where fancy-regex reads
 // backreferences.
 func tekkenPatternValid(pattern string) bool {
 	var b strings.Builder
 	var groups []tekkenGroupFrame
 	nonRepeatable := false
-	recordAtom := func(nr bool) {
-		if n := len(groups); n > 0 {
-			groups[n-1].atoms++
-			groups[n-1].lastNR = nr
+	recordAtom := func(empty, nr bool) {
+		if empty || len(groups) == 0 {
+			return
+		}
+		top := &groups[len(groups)-1]
+		top.nonEmpty++
+		if nr {
+			top.anyNR = true
 		}
 	}
 	for i := 0; i < len(pattern); {
@@ -437,7 +442,7 @@ func tekkenPatternValid(pattern string) bool {
 			b.WriteByte(c)
 			b.WriteByte(pattern[i+1])
 			i += 2
-			recordAtom(false)
+			recordAtom(false, false)
 			nonRepeatable = false
 			continue
 		}
@@ -466,7 +471,7 @@ func tekkenPatternValid(pattern string) bool {
 				}
 				i++
 			}
-			recordAtom(false)
+			recordAtom(false, false)
 			nonRepeatable = false
 			continue
 		}
@@ -474,7 +479,6 @@ func tekkenPatternValid(pattern string) bool {
 			if n := tekkenFlagDirectiveLen(pattern[i:]); n > 0 {
 				b.WriteString(pattern[i : i+n])
 				i += n
-				recordAtom(true)
 				nonRepeatable = true
 				continue
 			}
@@ -525,13 +529,19 @@ func tekkenPatternValid(pattern string) bool {
 			if n := len(groups); n > 0 {
 				f := groups[n-1]
 				groups = groups[:n-1]
+				empty, nr := false, false
 				switch {
 				case f.nonRepeatable:
-					comp = true
-				case f.noncapturing && (f.atoms == 0 || (f.atoms == 1 && f.lastNR)):
-					comp = true
+					nr = true
+				case f.noncapturing:
+					if f.nonEmpty == 0 {
+						empty, nr = true, true
+					} else {
+						nr = f.anyNR
+					}
 				}
-				recordAtom(comp)
+				comp = nr || empty
+				recordAtom(empty, nr)
 			}
 			nonRepeatable = comp
 			continue
@@ -548,7 +558,7 @@ func tekkenPatternValid(pattern string) bool {
 			}
 			b.WriteByte(c)
 			i++
-			recordAtom(false)
+			recordAtom(false, false)
 			nonRepeatable = false
 			continue
 		}
@@ -563,7 +573,7 @@ func tekkenPatternValid(pattern string) bool {
 		}
 		b.WriteByte(c)
 		i++
-		recordAtom(false)
+		recordAtom(false, false)
 		nonRepeatable = false
 	}
 	_, err := regexp.Compile(b.String())
@@ -573,8 +583,8 @@ func tekkenPatternValid(pattern string) bool {
 type tekkenGroupFrame struct {
 	noncapturing  bool
 	nonRepeatable bool
-	atoms         int
-	lastNR        bool
+	nonEmpty      int
+	anyNR         bool
 }
 
 // tekkenFlagDirectiveLen returns the length of an inline flag directive

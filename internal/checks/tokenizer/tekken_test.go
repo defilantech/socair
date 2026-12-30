@@ -219,6 +219,17 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 	})
 }
 
+func TestTekkenNestedEmptyConstructsNotTested(t *testing.T) {
+	for _, pattern := range []string{"(?:(?i)(?i))*", "(?:(?i)(?=a))*"} {
+		c := newTekkenCase()
+		c.cfg.Pattern = pattern
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "pattern") {
+			t.Fatalf("%q: status %s findings %v (%s), want NOT_TESTED naming pattern", pattern, r.Status, r.Findings, r.Notes)
+		}
+	}
+}
+
 func TestTekkenVocabEntryKeys(t *testing.T) {
 	raw := func(entry string) []byte {
 		return []byte(`{"config":{"pattern":"(?s).+","version":"v11","num_vocab_tokens":1,"default_vocab_size":3,"default_num_special_tokens":2},"vocab":[` + entry + `],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
