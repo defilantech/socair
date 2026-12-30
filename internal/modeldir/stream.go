@@ -173,8 +173,8 @@ func (c *Copier) Check(f File) error {
 	return fh.Close()
 }
 
-// afterCopyOpen is a test hook called with the relative path after Copy
-// opens and validates its source, before it copies the bytes.
+// afterCopyOpen is a test hook called with the relative path after Copy or
+// Read opens and validates its source, before it copies or reads the bytes.
 var afterCopyOpen func(rel string)
 
 func removeCopy(dst string, cause error) error {
@@ -205,11 +205,12 @@ func (c *Copier) Copy(f File) (string, int64, error) {
 	}
 	dst := filepath.Join(c.root, filepath.FromSlash(f.Path))
 	sha, n, err := copyOpenHashedLimit(fh, dst, want.Size())
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
+	cerr := fh.Close()
 	if err != nil {
 		return "", 0, err
+	}
+	if cerr != nil {
+		return "", 0, removeCopy(dst, cerr)
 	}
 	after, err := c.open(f.Path)
 	if err != nil {
@@ -235,6 +236,9 @@ func (c *Copier) Read(f File, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer fh.Close()
+	if afterCopyOpen != nil {
+		afterCopyOpen(f.Path)
+	}
 	b, err := io.ReadAll(io.LimitReader(fh, maxBytes+1))
 	if err != nil {
 		return nil, err

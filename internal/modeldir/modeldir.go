@@ -463,8 +463,7 @@ func copyOpenHashedLimit(in *os.File, dst string, limit int64) (string, int64, e
 		return "", 0, err
 	}
 	fail := func(err error) (string, int64, error) {
-		_ = os.Remove(dst)
-		return "", 0, err
+		return "", 0, removeCopy(dst, err)
 	}
 	h := sha256.New()
 	var r io.Reader = in

@@ -287,3 +287,55 @@ func TestCopierRefusesChangeAfterOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestCopierReadRefusesChangeAfterOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, p, body string)
+	}{
+		{"grow", func(t *testing.T, p, _ string) {
+			if err := os.WriteFile(p, []byte("grown after open"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"shrink", func(t *testing.T, p, _ string) {
+			if err := os.WriteFile(p, []byte("s"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"replace", func(t *testing.T, p, body string) {
+			if err := os.Rename(p, p+".open"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := "salt"
+			p := filepath.Join(dir, "model.sig")
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cp, err := NewCopier(dir, t.TempDir(), plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			afterCopyOpen = func(rel string) {
+				if rel == "model.sig" {
+					tc.change(t, p, body)
+				}
+			}
+			t.Cleanup(func() { afterCopyOpen = nil })
+			if _, err := cp.Read(File{Path: "model.sig"}, 1000); err == nil || !strings.Contains(err.Error(), "changed since planning") {
+				t.Fatalf("Read err = %v, want a refusal naming the changed file", err)
+			}
+		})
+	}
+}

@@ -329,8 +329,7 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		room = os.TempDir()
 	}
 	totalRefusal := diskfree.Need(room, total)
-	var preDec *dirSignatureDecision
-	var preSigRel, preSigHash string
+	var pre *signaturePreflight
 	preDone := false
 	if totalRefusal != nil {
 		if beforeSignaturePreflight != nil {
@@ -340,14 +339,19 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		if perr != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
 		}
-		dec, rel, hash, perr := preflightSignatureDecision(dir, plan.Files, preCopier, start)
+		pf, perr := preflightSignature(dir, plan.Files, preCopier, start)
 		if perr != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
 		}
-		if dec != nil && dec.sig == nil && dec.o.Manifest != nil && dec.o.Manifest.Method == "shards" {
-			return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+		if !pf.changed {
+			if pf.decisionErr != nil {
+				return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+			}
+			if pf.dec != nil && pf.dec.sig == nil && pf.dec.o.Manifest != nil && pf.dec.o.Manifest.Method == "shards" {
+				return nil, fmt.Errorf("snapshot %s: %w", dir, totalRefusal)
+			}
 		}
-		preDec, preSigRel, preSigHash, preDone = dec, rel, hash, true
+		pre, preDone = pf, true
 	}
 	root, cleanup, err := modeldir.CreateSnapshot(tmpRoot, peak)
 	if err != nil {
@@ -408,17 +412,25 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 	var sigDec *dirSignatureDecision
 	var sigErr error
 	reusePreflight := false
-	if preDone {
-		if preDec == nil {
+	if preDone && pre != nil && !pre.changed {
+		switch {
+		case pre.noCandidate:
 			reusePreflight = true
-		} else if preSigRel != "" {
-			if f, ok := byPath[preSigRel]; ok && f.SHA256 == preSigHash {
-				reusePreflight = true
+		case len(pre.planHashes) > 0:
+			reusePreflight = true
+			for rel, hash := range pre.planHashes {
+				f, ok := byPath[rel]
+				if !ok || f.SHA256 != hash {
+					reusePreflight = false
+					break
+				}
 			}
+		case pre.externalPath != "":
+			reusePreflight = revalidateExternalFile(pre.externalPath, pre.externalSHA)
 		}
 	}
 	if reusePreflight {
-		sigDec = preDec
+		sigDec = pre.dec
 	} else {
 		sigDec, sigErr = dirSignatureDecisionAt(dir, root, lookupFiles, start)
 	}
