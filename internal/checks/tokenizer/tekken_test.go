@@ -185,7 +185,7 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 		}
 	})
 	t.Run("invalid pattern", func(t *testing.T) {
-		for _, pattern := range []string{"[", "(?=a)*", "(?<=a)*", "(?=a)(?i)*", `\0`, "(?=a){,3}", "(?=a){,}", "(?=a)(?i:)*"} {
+		for _, pattern := range []string{"[", "(?=a)*", "(?<=a)*", "(?=a)(?i)*", `\0`, "(?=a){,3}", "(?=a){,}", "(?=a)(?i:)*", "(?=a)(?:)*", "(?=a)(?:){2}"} {
 			c := newTekkenCase()
 			c.cfg.Pattern = pattern
 			r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})

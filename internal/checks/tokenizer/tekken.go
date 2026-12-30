@@ -551,17 +551,17 @@ func tekkenFlagDirectiveLen(s string) int {
 	return 0
 }
 
-// tekkenEmptyFlagGroupLen returns the length of an empty flag group such as
-// (?i:) at the start of s, or 0.
+// tekkenEmptyFlagGroupLen returns the length of an empty noncapturing or
+// flag group such as (?:) or (?i:) at the start of s, or 0.
 func tekkenEmptyFlagGroupLen(s string) int {
-	if len(s) < 5 || s[0] != '(' || s[1] != '?' {
+	if len(s) < 4 || s[0] != '(' || s[1] != '?' {
 		return 0
 	}
 	j := 2
 	for j < len(s) && strings.ContainsRune("imsxUu-", rune(s[j])) {
 		j++
 	}
-	if j > 2 && j+1 < len(s) && s[j] == ':' && s[j+1] == ')' {
+	if j < len(s) && s[j] == ':' && j+1 < len(s) && s[j+1] == ')' {
 		return j + 2
 	}
 	return 0
