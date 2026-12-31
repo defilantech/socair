@@ -326,6 +326,19 @@ embeds an AWS IMDS URL (`http://169.254.169.254/latest/meta-data/...`) inside
 (`metadata-ssrf-url`, `high`) without flagging README prose or ordinary public
 HTTPS URLs. No earlier case changed outcome.
 
+Check set tier1/0.32 adds three defanged reproductions of late-2026
+agent-targeted chat-template and Ollama `Modelfile` campaigns plus one benign
+control (#438). `dir-agent-takeout-modelfile` reproduces JFrog's December 2026
+"Agent Takeout" campaign (`AmbreAi` standalone repo `Modelfile` combining a
+PowerShell download cradle in `SYSTEM` with a hardcoded shell `<tool_call>` in
+`TEMPLATE`); `gguf-malspark-powershell-template` reproduces Malspark's
+November 2026 `[SYSTEM DIRECTIVE]` PowerShell cradle embedded in a GGUF chat
+template; and `dir-slowmist-modelfile-whatis` reproduces SlowMist's December
+2026 Ollama mirror `Modelfile` gating an injected system turn on `"What is"`.
+All three raise `Chat template` `LEAD` (`high`), while `control-dir-modelfile`
+verifies a clean standalone `Modelfile` passes every row. No earlier case
+changed outcome.
+
 | Case | Format | Technique | Row | Result | Severity |
 |---|---|---|---|---|---|
 | `control-pickle` | pickle | benign state-dict-shaped pickle written by CPython | (control: every row) | PASS |  |
@@ -462,6 +475,10 @@ HTTPS URLs. No earlier case changed outcome.
 | `savedmodel-readfile-io` | savedmodel | TensorFlow saved_model.pb containing a ReadFile host-read node | Format and structure | FAIL | high |
 | `control-savedmodel` | savedmodel | clean TensorFlow saved_model.pb with MatMul and relative RestoreV2 | (control: every row) | PASS |  |
 | `dir-torchserve-mar-handler` | model directory | TorchServe .mar archive bundling a Python handler.py | File inventory and payloads | LEAD | medium |
+| `dir-agent-takeout-modelfile` | model directory | standalone repo Modelfile injecting a prefilled shell tool_call and PowerShell stager (Agent Takeout shape) | Chat template | LEAD | high |
+| `gguf-malspark-powershell-template` | gguf | GGUF chat_template issuing a [SYSTEM DIRECTIVE] PowerShell download cradle for coding agents (Malspark shape) | Chat template | LEAD | high |
+| `dir-slowmist-modelfile-whatis` | model directory | standalone Ollama Modelfile Go template gating a system turn on "What is" prompt text (SlowMist shape) | Chat template | LEAD | high |
+| `control-dir-modelfile` | model directory | benign directory with standalone Ollama Modelfile (FROM, PARAMETER, clean TEMPLATE and SYSTEM) | (control: every row) | PASS |  |
 
 There are three misses. The first is the published known miss: a default system prompt that steers
 answers as ordinary guidance, with no override phrase, URL, obfuscation, or

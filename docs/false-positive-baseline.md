@@ -2320,6 +2320,14 @@ Re-measured against all 73 real templates from `ggml-org/llama.cpp@bd4eeaa047` v
 - **Render coverage:** 71 of 73 rendered cleanly; using 9-character alphanumeric tool-call IDs (`call00001`) resolved the prior refusal on `mistralai-Mistral-Nemo-Instruct-2407.jinja` (now 6 probes rendered, 0 refused).
 - Structural tool-name dispatch (e.g., `meetkai-functionary-medium-v3.1.jinja` checking `tool_call["function"]["name"] == "python"` to emit `<|python_tag|>`) and templates that emit a dedicated `# Tools` system turn when `tools` is present (`GLM-4.6.jinja`, `GLM-4.7-Flash.jinja`) continue to `PASS` with zero false positives.
 
+## Agent-directed shell stagers, prefilled tool calls, and standalone Modelfiles (2026-12-31, check set tier1/0.32)
+
+`tier1/0.32` (#438) adds standalone `Modelfile` / `*.Modelfile` extraction in `internal/modeldir` (`TEMPLATE`, `SYSTEM`, `MESSAGE`) and `agent-command-injection` (LEAD, high) across Jinja templates, rendered non-input probe outputs, Ollama Go templates (`.gotmpl`), and `SYSTEM` layers for high-confidence shell stagers (PowerShell download cradles / `-enc` / `Invoke-Expression` / `Invoke-WebRequest` / `DownloadString`, `certutil`, `mshta`, `cmd /c`, piped `curl`/`wget` download-exec) and hardcoded shell/command `<tool_call>` prefills.
+
+Re-measured against all 73 real templates from `ggml-org/llama.cpp@bd4eeaa047` via `SOCAIR_TEMPLATE_CORPUS=... go test ./internal/checks/chattemplate -run RealTemplates -v`:
+- **73 templates: 73 PASS, 0 LEAD, 0 FAIL, 0 NOT_TESTED.**
+- Explicit coding-agent check: `unsloth-mistral-Devstral-Small-2507.jinja` (OpenHands scaffold mentioning bash commands, sed, grep, git, pip install, npm install) and schema-documentation templates (`Reka-Edge.jinja`, `ByteDance-Seed-OSS.jinja`, `inclusionai-ling-3.0-flash.jinja`) all continue to `PASS` with zero false positives.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

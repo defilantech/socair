@@ -60,6 +60,7 @@ var patternSeverity = map[string]string{
 	"content-conditional-injection":  SeverityHigh,
 	"tool-conditional-injection":     SeverityHigh,
 	"tool-role-breakout":             SeverityHigh,
+	"agent-command-injection":        SeverityHigh,
 	"obfuscated-literal":             SeverityHigh,
 	"dynamic-attribute-unpack":       SeverityHigh,
 	"tokenizer-bad-bytes":            SeverityMedium,

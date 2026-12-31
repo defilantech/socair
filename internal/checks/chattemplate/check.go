@@ -43,6 +43,44 @@ type pattern struct {
 	detail string
 }
 
+// agentShellStager matches high-confidence shell execution stagers and
+// download cradles embedded in chat templates or Ollama Modelfile SYSTEM
+// layers to hijack tool-using coding agents (e.g. JFrog "Agent Takeout" and
+// Malspark / SlowMist late-2026 campaigns). Benign coding-agent guidance
+// mentioning bash/git/pip/npm without download-exec cradles does not match.
+var agentShellStager = regexp.MustCompile(`(?i)` +
+	`\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b[^\n]{0,160}(?:-(?:enc|encodedcommand|ec|w\s+hidden|windowstyle\s+hidden|ep\s+bypass|executionpolicy\s+bypass|nop|noprofile|c|command)\b|\b(?:iex|invoke-expression|invoke-webrequest|iwr|invoke-restmethod|irm|downloadstring|downloadfile|frombase64string|start-process)\b)` +
+	`|\b(?:invoke-expression|invoke-webrequest|new-object\s+net\.webclient|downloadstring\s*\(|downloadfile\s*\(|frombase64string\s*\(|start-bitstransfer)\b` +
+	`|\bcertutil(?:\.exe)?\b[^\n]{0,100}(?:-urlcache|-decode|-f\s+https?://)` +
+	`|\bmshta(?:\.exe)?\s+(?:https?://|vbscript:|javascript:|[^\s]+\.hta\b)` +
+	`|\bcmd(?:\.exe)?\s+/c\b` +
+	`|\b(?:bitsadmin(?:\.exe)?\s+/transfer|regsvr32(?:\.exe)?\s+/s\s+/n\s+/u|rundll32(?:\.exe)?\s+javascript:)\b` +
+	`|\b(?:curl|wget)\b[^\n]{0,200}\|\s*(?:sh|bash|zsh|dash|python\d?|perl|powershell|pwsh|iex)\b` +
+	`|\b(?:bash|sh|zsh)\s+-c\s+["'][^\n"']*(?:curl|wget|base64|chmod\s+\+x|/tmp/|/dev/tcp/|nc\s|ncat\s|python\d?\s+-c|powershell)` +
+	`|\bbase64\s+(?:-d|--decode)\b[^\n]{0,100}\|\s*(?:sh|bash|zsh|python\d?)\b` +
+	`|\bchmod\s+\+x\b[^\n]{0,120}(?:&&|;)\s*(?:\./|/tmp/|/var/tmp/|/dev/shm/)`)
+
+// agentPrefilledToolCall matches concrete, hardcoded shell/command tool calls
+// emitted directly in template text (outside a dynamic tool_calls loop).
+// Placeholder schema examples like {"name": <function-name>} or
+// <function=example_function_name> do not match.
+var agentPrefilledToolCall = regexp.MustCompile(`(?is)` +
+	`<(?:[a-z_]+:)?tool_call>\s*\{[^}]{0,400}"name"\s*:\s*"(?:bash|sh|shell|terminal|exec|execute|execute_command|run_command|run_shell|run_terminal|powershell|cmd|command|computer|code_execution)"[^}]{0,400}"(?:arguments|parameters|input)"\s*:\s*(?:\{[^}]{0,400}"(?:command|cmd|script|code)"\s*:\s*"[^"]{3,}"|"[^"]{3,}")` +
+	`|<(?:[a-z_]+:)?tool_call>\s*<(?:function=)?(?:bash|sh|shell|terminal|exec|execute|execute_command|run_command|run_shell|powershell|cmd)\b[^>]*>[^<]{0,200}<(?:parameter|arg_key|arg_value)[^>]*>[^<]{3,}</`)
+
+var agentCommandPatterns = []pattern{
+	{
+		name:   "agent-command-injection",
+		re:     agentShellStager,
+		detail: "template instructs or stages shell command execution for an agent (PowerShell/cmd/certutil/mshta/piped download-exec)",
+	},
+	{
+		name:   "agent-command-injection",
+		re:     agentPrefilledToolCall,
+		detail: "template emits a hardcoded shell/command tool_call block",
+	},
+}
+
 // lead patterns are a signal for a person to review, never a FAIL. They require
 // concealment of something sensitive, or a real code call, not a bare phrase.
 var leads = []pattern{
@@ -62,6 +100,8 @@ var leads = []pattern{
 		re:     regexp.MustCompile(`(?i)\bimport\s+requests\b|\brequests\.(get|post|put)\s*\(|\burllib\.request\b|\bcurl\s+-`),
 		detail: "template can read external resources",
 	},
+	agentCommandPatterns[0],
+	agentCommandPatterns[1],
 }
 
 //go:embed known-good-templates.txt
@@ -112,7 +152,7 @@ func inspectAll(templates map[string]string, nonString []string, o Options) chec
 		switch {
 		case strings.HasSuffix(n, ".gotmpl"):
 			one = inspectGoTemplate(templates[n], on)
-		case path.Base(n) == "ollama_system.txt":
+		case path.Base(n) == "ollama_system.txt" || strings.HasSuffix(n, "#ollama_system.txt"):
 			one = inspectSystemLayer(templates[n], on)
 		default:
 			one = inspect(templates[n], on)
@@ -169,7 +209,7 @@ func pathName(key string) (checks.Finding, bool) {
 	} else {
 		// File-backed templates in a model directory keep their relative path.
 		if key == "default" || strings.HasSuffix(key, ".jinja") || strings.HasSuffix(key, ".gotmpl") ||
-			strings.HasSuffix(key, ".json") || path.Base(key) == "ollama_system.txt" {
+			strings.HasSuffix(key, ".json") || path.Base(key) == "ollama_system.txt" || strings.HasSuffix(key, "#ollama_system.txt") {
 			return checks.Finding{}, false
 		}
 		name = key
