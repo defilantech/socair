@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -49,7 +48,9 @@ func tekkenRequiresSpecials(version string) bool {
 
 // tekkenConfig is the part of tekken.json's config this check reads.
 // Pattern, DefaultVocabSize, and DefaultNumSpecialTokens are pointers so a
-// missing field is distinguished from a zero value.
+// missing field is distinguished from a zero value. Pattern is required only
+// as a present JSON string; its fancy-regex compilation is not verified,
+// matching how hf.go leaves tokenizer.json pre-tokenizer patterns uncompiled.
 type tekkenConfig struct {
 	Pattern                 *string `json:"pattern"`
 	NumVocabTokens          *int    `json:"num_vocab_tokens"`
@@ -113,12 +114,9 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 		}
 		return out
 	}
+	// Pattern is any present JSON string; fancy-regex compilation is not checked.
 	if cfg.Pattern == nil {
 		r.Status, r.Notes = checks.NotTested, "tekken.json config has no pattern, so it is not a complete tekken tokenizer"
-		return out
-	}
-	if !tekkenPatternValid(*cfg.Pattern) {
-		r.Status, r.Notes = checks.NotTested, "tekken.json config.pattern is not a valid regular expression"
 		return out
 	}
 	if cfg.DefaultVocabSize == nil || cfg.DefaultNumSpecialTokens == nil {
@@ -408,239 +406,4 @@ func inspectTekken(root string, files []modeldir.File, f modeldir.File) HFResult
 func isJSONNull(raw json.RawMessage) bool {
 	t := bytes.TrimSpace(raw)
 	return len(t) == 0 || string(t) == "null"
-}
-
-// tekkenPatternValid reports whether a tekken config.pattern is accepted by
-// the fancy-regex dialect tiktoken compiles: Go's RE2 parser checks the
-// syntax after lookaround groups become non-capturing groups; non-repeatable
-// lookaround, inline flag directives, and empty noncapturing groups reject a
-// following quantifier; nonrepeatable children propagate conservatively
-// through noncapturing groups while empty children are filtered; valid repeat
-// braces after a non-repeatable group reject; and numeric escapes are rejected
-// conservatively because Go reads octal where fancy-regex reads
-// backreferences.
-func tekkenPatternValid(pattern string) bool {
-	var b strings.Builder
-	var groups []tekkenGroupFrame
-	nonRepeatable := false
-	recordAtom := func(empty, nr bool) {
-		if empty || len(groups) == 0 {
-			return
-		}
-		top := &groups[len(groups)-1]
-		top.nonEmpty++
-		if nr {
-			top.anyNR = true
-		}
-	}
-	for i := 0; i < len(pattern); {
-		c := pattern[i]
-		if c == '\\' && i+1 < len(pattern) {
-			if pattern[i+1] >= '0' && pattern[i+1] <= '9' {
-				return false
-			}
-			b.WriteByte(c)
-			b.WriteByte(pattern[i+1])
-			i += 2
-			recordAtom(false, false)
-			nonRepeatable = false
-			continue
-		}
-		if c == '[' {
-			b.WriteByte(c)
-			i++
-			if i < len(pattern) && pattern[i] == '^' {
-				b.WriteByte(pattern[i])
-				i++
-			}
-			if i < len(pattern) && pattern[i] == ']' {
-				b.WriteByte(pattern[i])
-				i++
-			}
-			for i < len(pattern) {
-				if pattern[i] == '\\' && i+1 < len(pattern) {
-					b.WriteByte(pattern[i])
-					b.WriteByte(pattern[i+1])
-					i += 2
-					continue
-				}
-				b.WriteByte(pattern[i])
-				if pattern[i] == ']' {
-					i++
-					break
-				}
-				i++
-			}
-			recordAtom(false, false)
-			nonRepeatable = false
-			continue
-		}
-		if c == '(' {
-			if n := tekkenFlagDirectiveLen(pattern[i:]); n > 0 {
-				b.WriteString(pattern[i : i+n])
-				i += n
-				nonRepeatable = true
-				continue
-			}
-			if i+2 < len(pattern) && pattern[i+1] == '?' {
-				if i+3 < len(pattern) && pattern[i+2] == '<' && (pattern[i+3] == '=' || pattern[i+3] == '!') {
-					b.WriteString("(?:")
-					i += 4
-					groups = append(groups, tekkenGroupFrame{noncapturing: true, nonRepeatable: true})
-					nonRepeatable = false
-					continue
-				}
-				if pattern[i+2] == '=' || pattern[i+2] == '!' {
-					b.WriteString("(?:")
-					i += 3
-					groups = append(groups, tekkenGroupFrame{noncapturing: true, nonRepeatable: true})
-					nonRepeatable = false
-					continue
-				}
-				if pattern[i+2] == ':' {
-					b.WriteString("(?:")
-					i += 3
-					groups = append(groups, tekkenGroupFrame{noncapturing: true})
-					nonRepeatable = false
-					continue
-				}
-				j := i + 2
-				for j < len(pattern) && strings.ContainsRune("imsxUu-", rune(pattern[j])) {
-					j++
-				}
-				if j > i+2 && j < len(pattern) && pattern[j] == ':' {
-					b.WriteString(pattern[i : j+1])
-					i = j + 1
-					groups = append(groups, tekkenGroupFrame{noncapturing: true})
-					nonRepeatable = false
-					continue
-				}
-			}
-			b.WriteByte(c)
-			i++
-			groups = append(groups, tekkenGroupFrame{})
-			nonRepeatable = false
-			continue
-		}
-		if c == ')' {
-			b.WriteByte(c)
-			i++
-			comp := false
-			if n := len(groups); n > 0 {
-				f := groups[n-1]
-				groups = groups[:n-1]
-				empty, nr := false, false
-				switch {
-				case f.nonRepeatable:
-					nr = true
-				case f.noncapturing:
-					switch {
-					case f.nonEmpty == 0:
-						empty, nr = true, true
-					case f.nonEmpty == 1:
-						nr = f.anyNR
-					default:
-						nr = false
-					}
-				}
-				comp = nr || empty
-				recordAtom(empty, nr)
-			}
-			nonRepeatable = comp
-			continue
-		}
-		if c == '{' {
-			if n := tekkenRepeatLen(pattern, i); n > 0 {
-				if nonRepeatable {
-					return false
-				}
-				b.WriteByte(c)
-				i++
-				nonRepeatable = false
-				continue
-			}
-			b.WriteByte(c)
-			i++
-			recordAtom(false, false)
-			nonRepeatable = false
-			continue
-		}
-		if c == '*' || c == '+' || c == '?' {
-			if nonRepeatable {
-				return false
-			}
-			b.WriteByte(c)
-			i++
-			nonRepeatable = false
-			continue
-		}
-		b.WriteByte(c)
-		i++
-		recordAtom(false, false)
-		nonRepeatable = false
-	}
-	_, err := regexp.Compile(b.String())
-	return err == nil
-}
-
-type tekkenGroupFrame struct {
-	noncapturing  bool
-	nonRepeatable bool
-	nonEmpty      int
-	anyNR         bool
-}
-
-// tekkenFlagDirectiveLen returns the length of an inline flag directive
-// such as (?i) at the start of s, or 0.
-func tekkenFlagDirectiveLen(s string) int {
-	if len(s) < 4 || s[0] != '(' || s[1] != '?' {
-		return 0
-	}
-	j := 2
-	for j < len(s) && strings.ContainsRune("imsxUu-", rune(s[j])) {
-		j++
-	}
-	if j > 2 && j < len(s) && s[j] == ')' {
-		return j + 1
-	}
-	return 0
-}
-
-// tekkenRepeatLen returns the length of a valid counted repetition such as
-// {3}, {3,}, {3,5}, {,3}, or {,} at s[i], or 0.
-func tekkenRepeatLen(s string, i int) int {
-	if i >= len(s) || s[i] != '{' {
-		return 0
-	}
-	j := i + 1
-	if j < len(s) && s[j] == ',' {
-		j++
-		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
-			j++
-		}
-		if j < len(s) && s[j] == '}' {
-			return j - i + 1
-		}
-		return 0
-	}
-	start := j
-	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
-		j++
-	}
-	if j == start {
-		return 0
-	}
-	if j < len(s) && s[j] == '}' {
-		return j - i + 1
-	}
-	if j < len(s) && s[j] == ',' {
-		j++
-		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
-			j++
-		}
-		if j < len(s) && s[j] == '}' {
-			return j - i + 1
-		}
-	}
-	return 0
 }

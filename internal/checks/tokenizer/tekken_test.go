@@ -184,30 +184,18 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 			t.Fatalf("status %s (%s), want NOT_TESTED naming pattern", r.Status, r.Notes)
 		}
 	})
-	t.Run("invalid pattern", func(t *testing.T) {
-		for _, pattern := range []string{"[", "(?=a)*", "(?<=a)*", "(?=a)(?i)*", `\0`, "(?=a){,3}", "(?=a){,}", "(?=a)(?i:)*", "(?=a)(?:)*", "(?=a)(?:){2}", "(?:(?i))*", "(?:(?=a))*"} {
-			c := newTekkenCase()
-			c.cfg.Pattern = pattern
-			r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
-			if r.Status != checks.NotTested || !strings.Contains(r.Notes, "pattern") {
-				t.Fatalf("%q: status %s findings %v (%s), want NOT_TESTED naming pattern", pattern, r.Status, r.Findings, r.Notes)
-			}
+	t.Run("null pattern", func(t *testing.T) {
+		raw := []byte(`{"config":{"pattern":null,"version":"v11","default_vocab_size":3,"default_num_special_tokens":2},"vocab":[{"rank":0,"token_bytes":"AA==","token_str":null}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw})
+		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "pattern") {
+			t.Fatalf("status %s (%s), want NOT_TESTED naming pattern", r.Status, r.Notes)
 		}
 	})
-	t.Run("literal brace after lookaround", func(t *testing.T) {
-		c := newTekkenCase()
-		c.cfg.Pattern = "(?=a){foo}"
-		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
-		if r.Status != checks.Pass {
-			t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
-		}
-	})
-	t.Run("omitted lower bound outside lookaround", func(t *testing.T) {
-		c := newTekkenCase()
-		c.cfg.Pattern = "a{,3}"
-		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
-		if r.Status != checks.Pass {
-			t.Fatalf("status %s findings %v (%s), want PASS", r.Status, r.Findings, r.Notes)
+	t.Run("non-string pattern", func(t *testing.T) {
+		raw := []byte(`{"config":{"pattern":123,"version":"v11","default_vocab_size":3,"default_num_special_tokens":2},"vocab":[{"rank":0,"token_bytes":"AA==","token_str":null}],"special_tokens":[{"rank":0,"token_str":"<unk>","is_control":true},{"rank":1,"token_str":"</s>","is_control":true}]}`)
+		r := inspectDirBytes(t, map[string][]byte{"tekken.json": raw})
+		if r.Status != checks.NotTested {
+			t.Fatalf("status %s findings %v (%s), want NOT_TESTED", r.Status, r.Findings, r.Notes)
 		}
 	})
 	t.Run("missing sizes", func(t *testing.T) {
@@ -219,24 +207,13 @@ func TestTekkenRequiredConfigFieldsNotTested(t *testing.T) {
 	})
 }
 
-func TestTekkenMultiChildGroupIsRepeatable(t *testing.T) {
-	for _, pattern := range []string{"(?:(?=a)(?=b))*", "(?:a(?=b))*"} {
+func TestTekkenPatternNotCompiled(t *testing.T) {
+	for _, pattern := range []string{"[", "(?=a)*", "(?<=a)b", "(?i)*", "(?:(?i)(?=a))*", `\0`, "(?=a){,3}", "(?=a){foo}"} {
 		c := newTekkenCase()
 		c.cfg.Pattern = pattern
 		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
 		if r.Status != checks.Pass {
 			t.Fatalf("%q: status %s findings %v (%s), want PASS", pattern, r.Status, r.Findings, r.Notes)
-		}
-	}
-}
-
-func TestTekkenNestedEmptyConstructsNotTested(t *testing.T) {
-	for _, pattern := range []string{"(?:(?i)(?i))*", "(?:(?i)(?=a))*"} {
-		c := newTekkenCase()
-		c.cfg.Pattern = pattern
-		r := inspectDirBytes(t, map[string][]byte{"tekken.json": c.bytes()})
-		if r.Status != checks.NotTested || !strings.Contains(r.Notes, "pattern") {
-			t.Fatalf("%q: status %s findings %v (%s), want NOT_TESTED naming pattern", pattern, r.Status, r.Findings, r.Notes)
 		}
 	}
 }
