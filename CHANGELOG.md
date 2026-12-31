@@ -7,6 +7,24 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.1](https://github.com/defilantech/socair/compare/v0.1.0...v0.1.1) (2026-12-31)
+
+
+### Features
+
+* **tokenizer:** support Mistral tekken.json and SentencePiece tokenizer.model ([#431](https://github.com/defilantech/socair/issues/431)) ([7711568](https://github.com/defilantech/socair/commit/77115689aab26b94286a73ffbc70caaf8a474f3d))
+
+
+### Fixes
+
+* **airlock:** carry provenance into clean entries and honor reviewed LEADs on recheck ([#429](https://github.com/defilantech/socair/issues/429)) ([58fd276](https://github.com/defilantech/socair/commit/58fd27687bc95d503d37ff0726a384d26e5a482a))
+
+
+### Performance
+
+* **airlock:** bound concurrent whole-repo pull downloads ([#427](https://github.com/defilantech/socair/issues/427)) ([9854a36](https://github.com/defilantech/socair/commit/9854a36f299b102a68da3cc65710c666fc46c18a))
+* **engine:** stream model directory weight snapshots one file at a time ([#418](https://github.com/defilantech/socair/issues/418)) ([#430](https://github.com/defilantech/socair/issues/430)) ([4ad0d1e](https://github.com/defilantech/socair/commit/4ad0d1e5f3bf8aead176d668cc0869342a3d812c))
+
 ## [0.1.0](https://github.com/defilantech/socair/compare/v0.1.0-rc.19...v0.1.0) (2026-12-27)
 
 
