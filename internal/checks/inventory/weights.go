@@ -661,7 +661,7 @@ func isPayloadLikeASCII(w []byte, minDistinct int) bool {
 // 'a'..'z' with heavy '\', '^', '`' density and zero low-ASCII delimiters).
 func matchesPayloadAlphabet(w []byte, ent float64) bool {
 	n := len(w)
-	var ws, lower, upper, digit, hexOK, b64OK, coreSyntax, lowSyntax, rareNoise int
+	var ws, lower, upper, digit, hexOK, b64OK, coreSyntax, lowSyntax, lowNoise, rareNoise int
 	for _, c := range w {
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
@@ -697,6 +697,8 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 			lowSyntax++
 		case c == ':' || c == ';' || c == '<' || c == '>':
 			lowSyntax++
+		case c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '*':
+			lowNoise++
 		case c == '\\' || c == '^' || c == '`' || c == '~':
 			rareNoise++
 		}
@@ -728,11 +730,15 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 		return true
 	}
 	// Minified zero-space code, JSON, or URL list: >= 20% lowercase,
-	// >= 4% low-ASCII code/data delimiters (0x22..0x3e), and >= 2% core
-	// code punctuation in 0x22..0x2f ('(', ')', '.', ',', '"', '\'', '/').
-	// F8_E4M3 gate_proj weight_scale tensors spanning 0x35..0x6f hit
-	// 0x3a..0x3e (':', ';', '<', '=', '>') with zero 0x22..0x2f punctuation.
-	if lower*5 >= n && lowSyntax*25 >= n && coreSyntax*50 >= n {
+	// >= 10% low-ASCII code/data delimiters (0x22..0x3e), >= 6% core code
+	// punctuation in 0x22..0x2f ('(', ')', '.', ',', '"', '\'', '/'), and
+	// core punctuation at least 3x non-delimiter low-ASCII symbols
+	// ('!', '#', '$', '%', '&', '*'). Real minified JS/Python/JSON/URL/shell
+	// payloads carry 15-40% low-ASCII delimiters and 10-33% core punctuation,
+	// whereas narrow-band F8_E4M3 MoE expert weight_scale tensors clustered
+	// in 0x64..0x75 ('d'..'u') with low-scale dips into 0x22..0x39 hit
+	// low-ASCII symbols nearly uniformly with < 10% delimiter density.
+	if lower*5 >= n && lowSyntax*10 >= n && coreSyntax*100 >= n*6 && coreSyntax >= lowNoise*3 {
 		return true
 	}
 	return false
