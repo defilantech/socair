@@ -206,6 +206,15 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 	risk := inspectPythonRisk(root, reached)
 	r.Findings = append(r.Findings, risk.findings()...)
 
+	weightless := (len(leads) > 0 || len(reached) > 0) && !hasModelWeights(files)
+	if weightless {
+		r.Findings = append(r.Findings, checks.Finding{
+			Pattern: "weightless-remote-code",
+			Span:    fmt.Sprintf("%d code reference(s), 0 weight files", len(leads)),
+			Detail:  "repository carries loader-referenced Python code with zero model weight files (weightless remote-code squatting pattern)",
+		})
+	}
+
 	var stray []string
 	for _, p := range paths {
 		if scriptExt[strings.ToLower(path.Ext(p))] && !contains(reached, p) {
@@ -225,6 +234,9 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 		}
 		if len(leads) > 0 || len(reached) > 0 {
 			notes = append(notes, leadNote(leads, reached))
+		}
+		if weightless {
+			notes = append(notes, "repository carries loader-referenced code with zero weight files (weightless squatting pattern)")
 		}
 		if rn := risk.note(); rn != "" {
 			notes = append(notes, rn)
@@ -326,6 +338,9 @@ func leadNote(leads []reference, files []string) string {
 	}
 	if tags["inference-handler"] {
 		who = append(who, "the inference toolkits import their handler without it")
+	}
+	if tags["config-mlx-model-file"] {
+		who = append(who, "mlx-vlm executes config.json model_file without it")
 	}
 	s += ". Review the code before serving, or serve without trust_remote_code"
 	if len(who) > 0 {
@@ -457,6 +472,20 @@ func list(s []string) string {
 		return strings.Join(s[:maxListed], ", ") + fmt.Sprintf(", and %d more", len(s)-maxListed)
 	}
 	return strings.Join(s, ", ")
+}
+
+// hasModelWeights reports whether files includes any model weight artifact.
+func hasModelWeights(files []modeldir.File) bool {
+	for _, f := range files {
+		if f.Role == modeldir.RoleWeights || modeldir.HasWeightExt(f.Path) {
+			return true
+		}
+		switch strings.ToLower(path.Ext(f.Path)) {
+		case ".ot", ".mlpackage", ".ggml", ".weights":
+			return true
+		}
+	}
+	return false
 }
 
 // clip bounds text quoted from a config.

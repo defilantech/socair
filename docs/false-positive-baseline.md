@@ -2328,6 +2328,12 @@ Re-measured against all 73 real templates from `ggml-org/llama.cpp@bd4eeaa047` v
 - **73 templates: 73 PASS, 0 LEAD, 0 FAIL, 0 NOT_TESTED.**
 - Explicit coding-agent check: `unsloth-mistral-Devstral-Small-2507.jinja` (OpenHands scaffold mentioning bash commands, sed, grep, git, pip install, npm install) and schema-documentation templates (`Reka-Edge.jinja`, `ByteDance-Seed-OSS.jinja`, `inclusionai-ling-3.0-flash.jinja`) all continue to `PASS` with zero false positives.
 
+## Remote code `mlx-vlm` `model_file`, weightless squatting, and exfiltration triage (2026-12-31, check set tier1/0.33)
+
+`tier1/0.33` (#443) adds `config.json` `model_file` inspection (escaping paths hard-FAIL `config-code-target`, relative `.py` paths LEAD `config-mlx-model-file` and enter `pyrisk.go`; non-Python filenames like `model.onnx` and `spm.model` are ignored), `weightless-remote-code` (LEAD, high when loader-referenced Python ships with zero weight files), and `remotecode-py-exfil` (high) / `paho.mqtt` (`remotecode-py-network`) in `pyrisk.go`.
+
+Verified across all existing `remotecode` unit/corpus tests, benign non-Python `model_file` configs, docstrings and comments mentioning sensitive paths (`/var/run/secrets/kubernetes.io`, `.ssh/authorized_keys`, `.aws/credentials`, `.kube/config`), and all detection benchmark controls: **0 false positives**.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

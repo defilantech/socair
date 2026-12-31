@@ -38,6 +38,9 @@ func (t *tree) loaderRefs(rel string, v any) (refs []reference, all bool) {
 		out = append(out, t.autoMaps(rel, obj, b)...)
 		out = append(out, t.customPipelines(rel, obj, b)...)
 		out = append(out, t.sentenceTransformers(rel, base, obj, b)...)
+		if base == "config.json" {
+			out = append(out, t.mlxModelFiles(rel, obj)...)
+		}
 		if base == "model_index.json" {
 			out = append(out, t.diffusers(rel, obj)...)
 		}
@@ -82,6 +85,63 @@ func (t *tree) autoMaps(rel string, obj map[string]any, b []string) []reference 
 						}
 						out = append(out, reference{pattern: "auto_map", where: strings.TrimSpace(where), what: leaf.s,
 							detail: "imported with trust_remote_code", res: t.dynamic(leaf.s, b)})
+					}
+					continue
+				}
+				walk(prefix+k+".", x[k], depth+1)
+			}
+		case []any:
+			for i, e := range x {
+				walk(fmt.Sprintf("%s[%d].", strings.TrimSuffix(prefix, "."), i), e, depth+1)
+			}
+		}
+	}
+	walk("", obj, 0)
+	return out
+}
+
+// mlxModelFiles scans config.json (at any depth, including vision_config and
+// language_config) for mlx-vlm's model_file field naming a local Python module.
+// Escaping paths are FAILed by escapedModelFile in fields.go; relative Python
+// targets raise LEAD config-mlx-model-file and enter the transitive Python
+// triage set so static risk triage inspects the referenced code.
+func (t *tree) mlxModelFiles(rel string, obj map[string]any) []reference {
+	dir := dirOf(rel)
+	var out []reference
+	var walk func(prefix string, v any, depth int)
+	walk = func(prefix string, v any, depth int) {
+		if depth > maxDepth || len(out) > maxRefsPerFile {
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			for _, k := range sortedKeys(x) {
+				if k == "model_file" {
+					if s, ok := x[k].(string); ok {
+						val := strings.TrimSpace(s)
+						if val == "" || val == "null" || val == "None" || escapesModelDir(val) {
+							continue
+						}
+						norm := strings.ReplaceAll(val, "\\", "/")
+						ext := strings.ToLower(path.Ext(norm))
+						var res resolution
+						isPy := ext == ".py"
+						if isPy {
+							res = t.file(dir, norm)
+						} else if ext == "" {
+							res = t.file(dir, norm+".py")
+							isPy = len(res.files) > 0
+						}
+						if !isPy {
+							continue // non-Python file (e.g. model.onnx or spm.model)
+						}
+						out = append(out, reference{
+							pattern: "config-mlx-model-file",
+							where:   rel + ": " + prefix + k,
+							what:    val,
+							detail:  "mlx-vlm executes config.json model_file even with trust_remote_code=False (CVE-2026-5843 / mlx-vlm#2751)",
+							res:     res,
+						})
 					}
 					continue
 				}

@@ -122,11 +122,11 @@ class CustomModel:
 		t.Fatalf("status = %s (%s), want LEAD (auto_map still requires review)", r.Status, r.Notes)
 	}
 	for _, f := range r.Findings {
-		if f.Pattern == patPyExec || f.Pattern == patPyNetwork || f.Pattern == patPyFSEnv {
+		if f.Pattern == patPyExec || f.Pattern == patPyExfil || f.Pattern == patPyNetwork || f.Pattern == patPyFSEnv {
 			t.Fatalf("unexpected risk finding on benign reached code: %+v", f)
 		}
 	}
-	if !strings.Contains(r.Notes, "0 execution, network, or write/env indicators found") {
+	if !strings.Contains(r.Notes, "0 execution, exfiltration, network, or write/env indicators found") {
 		t.Fatalf("notes = %q, want clean static Python triage summary", r.Notes)
 	}
 }
