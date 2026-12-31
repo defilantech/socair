@@ -80,7 +80,7 @@ func Tekken(cfg TekkenConfig, vocab []TekkenToken, special []TekkenSpecial) []by
 	if special != nil {
 		sj := make([]tekkenSpecialJSON, 0, len(special))
 		for _, s := range special {
-			sj = append(sj, tekkenSpecialJSON{Rank: s.Rank, TokenStr: s.TokenStr, IsControl: s.IsControl})
+			sj = append(sj, tekkenSpecialJSON(s))
 		}
 		doc["special_tokens"] = sj
 	}

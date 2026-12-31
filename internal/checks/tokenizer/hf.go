@@ -500,7 +500,7 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 							markUnverified(fmt.Sprintf("%s added_tokens_decoder %d = %q names no token in the %d-entry tokenizer", name, id, excerpt(content), size))
 						}
 					case got != content:
-						if int(id) < mode.opaqueIDs {
+						if id < int64(mode.opaqueIDs) {
 							markUnverified(fmt.Sprintf("%s added_tokens_decoder %d cannot be checked against the version's built-in special tokens", name, id))
 						} else {
 							fail("tokenizer-config-mismatch", fmt.Sprintf("id %d: tokenizer %q, tokenizer_config.json %q", id, excerpt(got), excerpt(content)),
