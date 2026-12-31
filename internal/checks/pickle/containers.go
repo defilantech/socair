@@ -123,6 +123,12 @@ func (s *scan) rawStream(f io.ReaderAt, size int64) {
 		}
 		g := validateAt(f, off, size, s.gopts(pidNone))
 		if g.root == nil {
+			for _, v := range g.violations {
+				if v.status == checks.Fail {
+					s.addGrammar(fmt.Sprintf("stream (pickle %d)", i), g)
+					break
+				}
+			}
 			break // trailing data that happens to start with PROTO
 		}
 		s.addGrammar(fmt.Sprintf("stream (pickle %d)", i), g)

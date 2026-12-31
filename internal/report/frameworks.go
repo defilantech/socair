@@ -66,6 +66,8 @@ var patternSeverity = map[string]string{
 	"pickle-storage-layout":          SeverityHigh,
 	"pickle-unaccounted-bytes":       SeverityHigh,
 	"pickle-noncanonical":            SeverityHigh,
+	"pickle-zip-differential":        SeverityHigh,
+	"pickle-archive-differential":    SeverityHigh,
 	// An ONNX tensor, or an OpenVINO IR Const, whose data does not match its
 	// type and shape, or ONNX data in a field one loader reads and another
 	// ignores.

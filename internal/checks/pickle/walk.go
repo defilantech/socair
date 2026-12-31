@@ -207,6 +207,17 @@ func walk(r io.Reader) walkResult {
 				} else {
 					res.err = err
 				}
+			} else {
+				// EOP defense: in multi-pickle streams (such as legacy
+				// torch.save where the 4th pickle holds the state dict),
+				// CPython executes imports before hitting post-payload
+				// corruption or truncation. Preserve any plausible dangerous
+				// or nested globals discovered before the error.
+				for _, g := range plausible(one.globals) {
+					if Dangerous(g.Module, g.Name) {
+						res.globals = append(res.globals, g)
+					}
+				}
 			}
 			return res
 		}

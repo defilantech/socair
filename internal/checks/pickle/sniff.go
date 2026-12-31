@@ -68,6 +68,10 @@ func Sniff(path string) string {
 		if sniffCompressed(f, ck) {
 			return ck + "-compressed pickle stream"
 		}
+	default:
+		if fi, err := f.Stat(); err == nil && hasZipEOCD(f, fi.Size()) && zipHoldsPickle(f, fi.Size()) {
+			return "polyglot zip archive holding a pickle"
+		}
 	}
 	return ""
 }
@@ -92,7 +96,10 @@ func Holds(path string) bool {
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(f, head)
 	head = head[:n]
-	if bytes.HasPrefix(head, []byte("PK\x03\x04")) || isTar(head) || isNPY(head) {
+	if bytes.HasPrefix(head, []byte("PK\x03\x04")) || isTar(head) || isNPY(head) || unsupportedArchiveKind(head) != "" {
+		return true
+	}
+	if fi, err := f.Stat(); err == nil && hasZipEOCD(f, fi.Size()) {
 		return true
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
