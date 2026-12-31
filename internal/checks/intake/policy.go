@@ -62,10 +62,11 @@ type Policy struct {
 	Name   string
 	SHA256 string
 
-	formats map[string]bool
-	allowed map[string]bool
-	denied  map[string]bool
-	signed  map[string]bool
+	formats           map[string]bool
+	allowed           map[string]bool
+	denied            map[string]bool
+	signed            map[string]bool
+	allowedBaseModels map[string]bool
 }
 
 // The policy file's keys.
@@ -75,9 +76,10 @@ const (
 	keyAllowedPublishers = "allowed_publishers"
 	keyDeniedPublishers  = "denied_publishers"
 	keySignatureRequired = "signature_required"
+	keyAllowedBaseModels = "allowed_base_models"
 )
 
-var knownKeys = []string{keyFormat, keyAllowedFormats, keyAllowedPublishers, keyDeniedPublishers, keySignatureRequired}
+var knownKeys = []string{keyFormat, keyAllowedFormats, keyAllowedPublishers, keyDeniedPublishers, keySignatureRequired, keyAllowedBaseModels}
 
 // Load reads and parses the policy file at path.
 func Load(path string) (*Policy, error) {
@@ -159,6 +161,20 @@ func Parse(name string, raw []byte) (*Policy, error) {
 			default:
 				p.signed = set
 			}
+		case keyAllowedBaseModels:
+			list, err := stringList(k, v)
+			if err != nil {
+				return fail("%v", err)
+			}
+			set := map[string]bool{}
+			for _, bm := range list {
+				norm, err := checkBaseModelPattern(bm)
+				if err != nil {
+					return fail("%q in %s %v", bm, k, err)
+				}
+				set[norm] = true
+			}
+			p.allowedBaseModels = set
 		default:
 			return fail("%q is not a policy key; the keys are %s", k, strings.Join(knownKeys, ", "))
 		}
@@ -166,7 +182,7 @@ func Parse(name string, raw []byte) (*Policy, error) {
 	if format != Schema {
 		return fail("%q must be %q (got %q)", keyFormat, Schema, format)
 	}
-	if p.formats == nil && p.allowed == nil && p.denied == nil && p.signed == nil {
+	if p.formats == nil && p.allowed == nil && p.denied == nil && p.signed == nil && p.allowedBaseModels == nil {
 		return fail("sets no rule: give at least one of %s", strings.Join(knownKeys[1:], ", "))
 	}
 	for n := range p.allowed {
@@ -259,6 +275,26 @@ func checkPublisher(n string) error {
 		return errors.New("is not a hub organization name (1 to 96 letters, digits, '-', '_', or '.')")
 	}
 	return nil
+}
+
+// checkBaseModelPattern validates one allowed_base_models entry: either an
+// exact hub repo id ("org/model") or an organization wildcard ("org/*").
+func checkBaseModelPattern(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	org, repo, hasSlash := strings.Cut(s, "/")
+	if !hasSlash || strings.Contains(repo, "/") {
+		return "", errors.New("must be a hub repo id (\"org/model\") or org wildcard (\"org/*\")")
+	}
+	if err := checkPublisher(org); err != nil {
+		return "", fmt.Errorf("has invalid organization %q: %v", org, err)
+	}
+	if repo == "*" {
+		return strings.ToLower(org) + "/*", nil
+	}
+	if !orgName.MatchString(repo) || strings.Contains(repo, "..") {
+		return "", errors.New("has invalid model name (must be a hub repo id \"org/model\" or \"org/*\")")
+	}
+	return strings.ToLower(org + "/" + repo), nil
 }
 
 // sorted returns a set's members, sorted.

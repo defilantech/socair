@@ -113,7 +113,9 @@ func scanDirSnapshot(dir string, start time.Time, refs *references, in Inputs, t
 		unparsed = append(unparsed, e.Path+": excluded ("+e.Reason+")")
 	}
 	adapterBase := ""
+	adapterCfgPath := ""
 	if f, ok := find(files, "adapter_config.json"); ok {
+		adapterCfgPath = f.Path
 		adapterBase = readAdapterBase(at(f))
 		id.Name = "adapter " + id.Name
 		base := adapterBase
@@ -267,6 +269,15 @@ func scanDirSnapshot(dir string, start time.Time, refs *references, in Inputs, t
 			structParts = append(structParts, checks.Part{File: f.Path, Result: structure.ValidateIndex(root, f.Path)})
 		}
 	}
+	if adapterCfgPath != "" {
+		var stPaths []string
+		for _, f := range files {
+			if strings.ToLower(path.Ext(f.Path)) == ".safetensors" {
+				stPaths = append(stPaths, f.Path)
+			}
+		}
+		structParts = append(structParts, checks.Part{File: adapterCfgPath, Result: structure.ValidateAdapter(root, adapterCfgPath, stPaths)})
+	}
 	// A KerasHub preset keeps its backbone and tokenizer as Keras serialized
 	// objects in JSON files at its root, which its loader deserializes.
 	for _, f := range files {
@@ -387,7 +398,10 @@ func scanDirSnapshot(dir string, start time.Time, refs *references, in Inputs, t
 		results = append(results, row)
 	}
 	if row, ok := refs.intakeRow(d, func() intake.Facts {
-		return intakeFacts(intake.DirFiles(root, files), provOpts, sig, true)
+		facts := intakeFacts(intake.DirFiles(root, files), provOpts, sig, true)
+		facts.IsAdapter = adapterCfgPath != ""
+		facts.AdapterBase = adapterBase
+		return facts
 	}); ok {
 		results = append(results, row)
 	}

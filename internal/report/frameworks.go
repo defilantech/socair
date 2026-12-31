@@ -50,6 +50,8 @@ var patternSeverity = map[string]string{
 	"tensor-layout":                  SeverityHigh,
 	"duplicate-key":                  SeverityHigh,
 	"shard-index":                    SeverityHigh,
+	"adapter-config-invalid":         SeverityHigh,
+	"adapter-rank-mismatch":          SeverityHigh,
 	"embedded-script":                SeverityHigh,
 	"embedded-base64-blob":           SeverityHigh,
 	"metadata-ssrf-url":              SeverityHigh,
@@ -98,8 +100,9 @@ var patternSeverity = map[string]string{
 	"keras-name-path":     SeverityHigh,
 	// An HDF5 soft link or virtual dataset, which Keras refuses: one name
 	// reading another's data, or data mapped from what the scan did not read.
-	"hdf5-soft-link":       SeverityMedium,
-	"hdf5-virtual-dataset": SeverityMedium,
+	"hdf5-soft-link":          SeverityMedium,
+	"hdf5-virtual-dataset":    SeverityMedium,
+	"adapter-modules-to-save": SeverityMedium,
 	// Suspicious or inconsistent; needs review.
 	"instruction-override":         SeverityMedium,
 	"secrecy-instruction":          SeverityMedium,
@@ -170,6 +173,7 @@ var patternSeverity = map[string]string{
 	"publisher-denied":             SeverityMedium,
 	"publisher-not-allowed":        SeverityMedium,
 	"publisher-signature-required": SeverityMedium,
+	"base-model-not-allowed":       SeverityMedium,
 	// Integrity of a label, not of the model.
 	"token-prose":          SeverityLow,
 	"quant-mismatch":       SeverityLow,

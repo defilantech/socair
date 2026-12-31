@@ -27,6 +27,7 @@ socair tensors <path> [--out m.json]
 socair tensors diff <artifact|manifest> <reference artifact|manifest> [--out c.json]
 socair tensors lineage <artifact> <reference> [--out l.json] [--no-spectral] [--filter <substr>] [--workers <n>]
 socair tensors merge-check <artifact> <parent-a> <parent-b> [--out m.json]
+socair tensors adapter-inspect <path> [--out a.json]
 ```
 
 `socair tensors` reads a model directory, a GGUF file, or a safetensors file.
@@ -50,6 +51,18 @@ similarity, relative L2 error, SQNR in dB) and spectral residual analysis on
 $\Delta = \text{dequant}(\hat{W}) - W$. It writes a `socair.lineage/v1` report
 to stdout or `--out`, summarizes the highest spectral spikes to stderr, and
 exits 1 if any tensor crosses the calibrated anomaly thresholds.
+
+`socair tensors adapter-inspect` inspects a LoRA / PEFT adapter (directory with
+`adapter_config.json` and `.safetensors` weights, or a standalone
+`.safetensors` file) offline with no GPU or base model required. For each
+paired 2D `lora_A` / `lora_B` layer, it forms the exact `r x r` Gram matrices
+`G_A = A A^T` and `G_B = B^T B` to compute `||A||_F`, `||B||_F`, the exact
+scaled update norm `||ΔW||_F = scale * sqrt(Tr(G_B G_A))`, the exact singular
+values of `scale * B * A`, spectral-entropy effective rank, top-1 singular-value
+energy share, and robust MAD cross-layer norm outlier z-scores, plus Frobenius
+norms for any `modules_to_save` full-layer replacement tensors. It writes a
+`socair.adapter-inspect/v1` JSON report to stdout or `--out` with advisory
+flags (`high-norm-outlier`, `rank1-dominant`, `non-finite`).
 
 ## The manifest
 

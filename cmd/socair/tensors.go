@@ -22,12 +22,16 @@ var errNotIdentical = errors.New("not identical")
 //	socair tensors diff <artifact|manifest> <reference artifact|manifest> [--out c.json]
 //	socair tensors lineage <artifact> <reference> [--out l.json] [--no-spectral] [--filter <substr>] [--workers <n>]
 //	socair tensors merge-check <artifact> <parent-a> <parent-b> [--out m.json]
+//	socair tensors adapter-inspect <path> [--out a.json]
 func tensorsCmd(args []string) error {
 	if len(args) > 0 && args[0] == "lineage" {
 		return tensorsLineageCmd(args[1:])
 	}
 	if len(args) > 0 && args[0] == "merge-check" {
 		return tensorsMergeCheckCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "adapter-inspect" {
+		return tensorsAdapterInspectCmd(args[1:])
 	}
 	fs := parseFlags(args)
 	if err := fs.allow("out"); err != nil {
@@ -189,6 +193,26 @@ func tensorsMergeCheckCmd(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "merge-check: %s (%d paired: %d parent_a, %d parent_b, %d linear, %d non_linear%s)\n",
 		rep.Classification, rep.Paired, rep.ParentACount, rep.ParentBCount, rep.LinearCount, rep.NonLinearCount, alphaStr)
+	return nil
+}
+
+func tensorsAdapterInspectCmd(args []string) error {
+	fs := parseFlags(args)
+	if err := fs.allow("out"); err != nil {
+		return err
+	}
+	if len(fs.pos) != 1 {
+		return errors.New("usage: socair tensors adapter-inspect <path> [--out <file>]")
+	}
+	rep, err := tensors.InspectAdapter(fs.pos[0])
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(rep, fs.val("out")); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "adapter-inspect: %d LoRA layer(s), %d modules_to_save tensor(s), median ||ΔW||_F=%.4f, max=%.4f, %d norm outlier(s), %d rank-1 dominant\n",
+		rep.LayerCount, len(rep.ModulesToSave), rep.MedianDeltaFrob, rep.MaxDeltaFrob, rep.OutlierCount, rep.Rank1DominantCount)
 	return nil
 }
 
