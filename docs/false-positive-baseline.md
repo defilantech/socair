@@ -476,6 +476,27 @@ refuses a score or type table shorter than the vocabulary, skips a
 special-token id outside it, and reads a token type it does not define as
 undefined. The note now says that.
 
+## Pickle nullifAI and EOP hardening (2026-12-31, check set tier1/0.28)
+
+Issue #420 hardened `internal/checks/pickle` against Exception-Oriented
+Programming (EOP/EDP) post-payload stream corruption and `nullifAI` archive
+differentials (`zipdiff.go`):
+
+- **Zero false positives on canonical checkpoints:** All existing pickle
+  fixtures (including CPython 3.14 state dicts, PyTorch 2.x zip checkpoints
+  with typed and untyped storages, legacy tar/stream checkpoints, `.npy`/`.npz`,
+  and compressed `.joblib`) and all 23 benchmark controls continue to PASS
+  unchanged.
+- **LFH vs. CD and duplicate-entry verification:** Standard ZIP writers
+  (`torch.save` / `miniz`, Python `zipfile`, Go `archive/zip`) always emit
+  identical Local File Header and Central Directory names and non-divergent
+  members; `pickle-zip-differential` triggers only on structural contradictions.
+- **EOP preservation in multi-pickle / unnamed entries:** On 2nd+ pickles in a
+  multi-pickle stream and unnamed zip/tar members that fail before `STOP`, only
+  plausible Python identifiers matching `Dangerous` (code execution, I/O, or
+  nested loaders) are preserved, preventing random trailing tensor bytes from
+  producing false leads.
+
 ## Mistral tekken.json and SentencePiece tokenizer.model (2026-12-30, check set tier1/0.27)
 
 The directory Tokenizer row now reads `tekken.json` and `tokenizer.model`

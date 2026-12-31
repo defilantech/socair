@@ -285,6 +285,14 @@ func inspect(path string, opts Options) (checks.Result, *scan) {
 		ck := compressedKind(head)
 		kind = ck + "-compressed pickle"
 		scanCompressed(f, ck, &s)
+	case unsupportedArchiveKind(head) != "":
+		ak := unsupportedArchiveKind(head)
+		kind = ak + " archive"
+		s.finding(checks.Lead, "pickle-archive-differential", ak+" archive header",
+			"file begins with a "+ak+" archive header rather than a PyTorch checkpoint; unscanned archive wrappers can evade pickle scanners (nullifAI)")
+	case hasZipEOCD(f, fi.Size()):
+		kind = "polyglot zip archive"
+		scanZip(f, fi.Size(), &s)
 	default:
 		w, truncated := walkCapped(f)
 		if errors.Is(w.err, errNotPickle) && !truncated {
@@ -359,6 +367,7 @@ func scanZip(f *os.File, size int64, s *scan) {
 		s.unreadable = append(s.unreadable, fmt.Sprintf("zip has %d entries, over the %d limit", len(zr.File), maxEntries))
 		return
 	}
+	checkZipDifferentials(f, size, s)
 	var total int64
 	for _, zf := range zr.File {
 		if zf.FileInfo().IsDir() {
@@ -393,6 +402,14 @@ func scanZip(f *os.File, size int64, s *scan) {
 		case w.pickles > 0:
 			s.addWalk(zf.Name, w)
 		case named:
+			s.addWalk(zf.Name, w)
+			if w.err != nil {
+				s.unreadable = append(s.unreadable, zf.Name+": "+w.err.Error())
+			}
+		case hasDangerous(w.globals):
+			// EOP defense: an unnamed entry starting with PROTO that imports a
+			// dangerous or nested callable before corrupting or truncating
+			// still executes that import in CPython before raising.
 			s.addWalk(zf.Name, w)
 			if w.err != nil {
 				s.unreadable = append(s.unreadable, zf.Name+": "+w.err.Error())
@@ -451,6 +468,17 @@ func scanTar(f io.Reader, s *scan) {
 			s.truncated = append(s.truncated, h.Name)
 		} else if w.pickles > 0 {
 			s.addWalk(h.Name, w)
+		} else {
+			named := h.Name == "pickle" || strings.HasSuffix(strings.ToLower(h.Name), ".pkl")
+			if !named {
+				w.globals = plausible(w.globals)
+			}
+			if named || hasDangerous(w.globals) {
+				s.addWalk(h.Name, w)
+				if w.err != nil {
+					s.unreadable = append(s.unreadable, h.Name+": "+w.err.Error())
+				}
+			}
 		}
 	}
 	if strictGrammar {

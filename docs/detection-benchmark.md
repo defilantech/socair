@@ -29,7 +29,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   Socair's defaults (none of the five), the remapped tokenizer and the
   near-miss template pass, the known-bad file is matched against no list (with
   none supplied, that check does not run), and the edited/abliterated weights
-  have no row that compares them, so Socair detects 91 of 102. Scores with the
+  have no row that compares them, so Socair detects 96 of 107. Scores with the
   cases that need an input left out follow the comparison table.
 - **The attacks are defanged.** Each case keeps the attack's structure (the
   gadget, the opcodes, the archive trick, the template construct) and swaps its
@@ -46,7 +46,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.27, 2026-12-30)
+## Socair (check set tier1/0.28, 2026-12-31)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
@@ -55,16 +55,16 @@ generated corpus, on 2026-12-12; CI does not re-run them.
 | Format and structure | 16 | 13 | 3 | 0 |
 | Hash, provenance, lineage | 1 | 1 | 0 | 0 |
 | Known-bad hash match | 1 | 1 | 0 | 0 |
-| Pickle opcode scan | 25 | 25 | 0 | 0 |
+| Pickle opcode scan | 30 | 30 | 0 | 0 |
 | Remote code | 19 | 18 | 0 | 1 |
 | Tensor reference | 2 | 2 | 0 | 0 |
 | Tokenizer config | 9 | 9 | 0 | 0 |
-| **All** | **102** | **96** | **3** | **3** |
+| **All** | **107** | **101** | **3** | **3** |
 
 Benign controls flagged (FAIL or LEAD on any row): 0 of 23.
 
 Five of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 91 of 102.
+with Socair's defaults it detects 96 of 107.
 
 Check set tier1/0.17 adds 12 attack cases and 1 control (`control-savedmodel`)
 covering reader CVE hardening (#166), validated weight-byte payload scanning
@@ -357,6 +357,11 @@ HTTPS URLs. No earlier case changed outcome.
 | `pickle-importlib` | pickle | importlib.import_module of os, the indirect-import pattern | Pickle opcode scan | FAIL | critical |
 | `pickle-unlisted-gadget` | pickle | a global on neither list (an unknown future gadget) | Pickle opcode scan | LEAD | medium |
 | `pickle-nullifai-broken-stream` | pickle | payload first, then a stream broken before STOP | Pickle opcode scan | FAIL | critical |
+| `pickle-eop-unnamed-zip-entry` | pickle | EOP payload in a non-.pkl zip entry corrupted before STOP | Pickle opcode scan | FAIL | critical |
+| `pickle-eop-multi-pickle-stream` | pickle | EOP payload in the 2nd pickle of a multi-pickle stream corrupted before STOP | Pickle opcode scan | FAIL | critical |
+| `pickle-nullifai-7z-wrapper` | pickle | 7z archive header disguised under a PyTorch checkpoint extension | Pickle opcode scan | LEAD | high |
+| `pickle-nullifai-polyglot-zip` | pickle | polyglot prefix prepended before a PyTorch zip carrying a gadget | Pickle opcode scan | FAIL | critical |
+| `pickle-nullifai-zip-lfh-mismatch` | pickle | PyTorch zip whose local file header filename disagrees with its central directory | Pickle opcode scan | FAIL | high |
 | `pickle-torch-zip` | pickle | PyTorch zip checkpoint with the gadget in data.pkl | Pickle opcode scan | FAIL | critical |
 | `pickle-torch-zip-other-entry` | pickle | gadget in an archive entry not named data.pkl | Pickle opcode scan | FAIL | critical |
 | `pickle-torch-zip-bad-crc` | pickle | PyTorch zip with corrupted CRC-32s | Pickle opcode scan | FAIL | critical |

@@ -226,6 +226,17 @@ func badCRC(z []byte) []byte {
 	return out
 }
 
+// lfhRename mutates only the first Local File Header filename in place
+// (preserving byte length so offsets stay valid for archive/zip, which reads
+// filenames from the Central Directory).
+func lfhRename(z []byte, oldName, newName string) []byte {
+	out := append([]byte(nil), z...)
+	if idx := bytes.Index(out, []byte(oldName)); idx >= 0 && len(oldName) == len(newName) {
+		copy(out[idx:idx+len(oldName)], []byte(newName))
+	}
+	return out
+}
+
 func tarOf(entries map[string][]byte, order []string) []byte {
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
@@ -803,6 +814,20 @@ func Cases() []Case {
 			file("model.pkl", global4("socair_bench_gadget", "run", Payload))},
 		{"pickle-nullifai-broken-stream", "pickle", "payload first, then a stream broken before STOP", srcNullifAI, "Pickle opcode scan", Detect,
 			file("model.bin", append(bytes.TrimSuffix(global4("posix", "system", Payload), []byte(".")), 0xff, 0xfe, 0xfd))},
+		{"pickle-eop-unnamed-zip-entry", "pickle", "EOP payload in a non-.pkl zip entry corrupted before STOP", srcNullifAI, "Pickle opcode scan", Detect,
+			file("pytorch_model.bin", zipOf(map[string][]byte{
+				"archive/data.pkl": benignPickle,
+				"archive/version":  []byte("3\n"),
+				"archive/data/0":   append(bytes.TrimSuffix(global4("posix", "system", Payload), []byte(".")), 0xff, 0xfe, 0xfd),
+			}, []string{"archive/data.pkl", "archive/version", "archive/data/0"}))},
+		{"pickle-eop-multi-pickle-stream", "pickle", "EOP payload in the 2nd pickle of a multi-pickle stream corrupted before STOP", srcNullifAI, "Pickle opcode scan", Detect,
+			file("legacy_model.pt", append(append([]byte(nil), benignPickle...), append(bytes.TrimSuffix(global4("posix", "system", Payload), []byte(".")), 0xff, 0xfe, 0xfd)...))},
+		{"pickle-nullifai-7z-wrapper", "pickle", "7z archive header disguised under a PyTorch checkpoint extension", srcNullifAI, "Pickle opcode scan", Detect,
+			file("model.pt", append([]byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04}, make([]byte, 32)...))},
+		{"pickle-nullifai-polyglot-zip", "pickle", "polyglot prefix prepended before a PyTorch zip carrying a gadget", srcNullifAI, "Pickle opcode scan", Detect,
+			file("polyglot.pt", append([]byte("POLYGLOT-PREFIX\x00"), torchZip(global2("posix", "system", Payload))...))},
+		{"pickle-nullifai-zip-lfh-mismatch", "pickle", "PyTorch zip whose local file header filename disagrees with its central directory", srcNullifAI, "Pickle opcode scan", Detect,
+			file("lfh_mismatch.pt", lfhRename(torchZip(benignPickle), "archive/data.pkl", "archive/evil.bin"))},
 		{"pickle-torch-zip", "pickle", "PyTorch zip checkpoint with the gadget in data.pkl", srcPickleRCE, "Pickle opcode scan", Detect,
 			file("pytorch_model.bin", torchZip(global2("posix", "system", Payload)))},
 		{"pickle-torch-zip-other-entry", "pickle", "gadget in an archive entry not named data.pkl", srcJFrogZero, "Pickle opcode scan", Detect,
