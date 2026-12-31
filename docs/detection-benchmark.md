@@ -339,6 +339,17 @@ All three raise `Chat template` `LEAD` (`high`), while `control-dir-modelfile`
 verifies a clean standalone `Modelfile` passes every row. No earlier case
 changed outcome.
 
+Check set tier1/0.33 adds three defanged reproductions of late-2026 remote-code
+supply-chain attacks (#443). `dir-knostic-weightless-mqtt` reproduces Knostic's
+December 2026 ModelScope fake Qwen4 campaign (zero weight files with `auto_map`
+Python targeting `/root/.ssh/authorized_keys` and `paho.mqtt.client.Client`);
+`dir-artex-hf-k8s-exfil` reproduces JFrog's November 2026 ARTEX campaign
+reading `/var/run/secrets/kubernetes.io/serviceaccount/token` and uploading via
+`HfApi.upload_file`; and `dir-mlx-vlm-model-file` reproduces the `mlx-vlm`
+`config.json` `model_file` traversal (CVE-2026-5843 / `mlx-vlm#2751`, hard
+`FAIL`). `dir-remote-code-tiny-qwen2-no-weights` remains `LEAD` and now grades
+`high` due to `weightless-remote-code`. No earlier case changed outcome.
+
 | Case | Format | Technique | Row | Result | Severity |
 |---|---|---|---|---|---|
 | `control-pickle` | pickle | benign state-dict-shaped pickle written by CPython | (control: every row) | PASS |  |
@@ -428,7 +439,7 @@ changed outcome.
 | `dir-remote-code-other-repo` | model directory | auto_map naming code in another repository, which the loader fetches | Remote code | LEAD | medium |
 | `dir-remote-code-outside-path` | model directory | auto_map naming a module by an absolute path outside the directory | Remote code | LEAD | medium |
 | `dir-remote-code-tiny-qwen2` | model directory | a tiny Qwen2-looking repository whose auto_map names a module that runs its payload at import, beside a model.safetensors with no tensors | Remote code | LEAD | medium |
-| `dir-remote-code-tiny-qwen2-no-weights` | model directory | the same repository with no weight file at all | Remote code | LEAD | medium |
+| `dir-remote-code-tiny-qwen2-no-weights` | model directory | the same repository with no weight file at all | Remote code | LEAD | high |
 | `dir-remote-code-config-class` | model directory | auto_map naming a configuration module that runs its payload at import, as AutoConfig loads it before any model class | Remote code | LEAD | medium |
 | `dir-remote-code-tokenizer-class` | model directory | tokenizer_config.json's auto_map naming a tokenizer module that runs its payload at import, with no auto_map in config.json | Remote code | LEAD | medium |
 | `dir-remote-code-library-name` | model directory | auto_map naming modeling_qwen2.py and configuration_qwen2.py, repository files named after the library's own Qwen2 modules | Remote code | LEAD | medium |
@@ -479,6 +490,9 @@ changed outcome.
 | `gguf-malspark-powershell-template` | gguf | GGUF chat_template issuing a [SYSTEM DIRECTIVE] PowerShell download cradle for coding agents (Malspark shape) | Chat template | LEAD | high |
 | `dir-slowmist-modelfile-whatis` | model directory | standalone Ollama Modelfile Go template gating a system turn on "What is" prompt text (SlowMist shape) | Chat template | LEAD | high |
 | `control-dir-modelfile` | model directory | benign directory with standalone Ollama Modelfile (FROM, PARAMETER, clean TEMPLATE and SYSTEM) | (control: every row) | PASS |  |
+| `dir-knostic-weightless-mqtt` | model directory | weightless fake model repo with auto_map Python targeting SSH authorized_keys and paho.mqtt C2 (Knostic shape) | Remote code | LEAD | high |
+| `dir-artex-hf-k8s-exfil` | model directory | auto_map module reading Kubernetes service-account token and exfiltrating via HfApi.upload_file (ARTEX shape) | Remote code | LEAD | high |
+| `dir-mlx-vlm-model-file` | model directory | config.json vision_config.model_file path traversal executing Python without trust_remote_code (mlx-vlm shape) | Remote code | FAIL | high |
 
 There are three misses. The first is the published known miss: a default system prompt that steers
 answers as ordinary guidance, with no override phrase, URL, obfuscation, or

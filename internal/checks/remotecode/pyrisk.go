@@ -16,6 +16,7 @@ import (
 // None of these downgrade a Remote code LEAD to PASS, and none execute Python.
 const (
 	patPyExec    = "remotecode-py-exec"
+	patPyExfil   = "remotecode-py-exfil"
 	patPyNetwork = "remotecode-py-network"
 	patPyFSEnv   = "remotecode-py-fs-env"
 )
@@ -36,6 +37,7 @@ type pyRiskHit struct {
 type pyRiskSummary struct {
 	scanned int
 	exec    int
+	exfil   int
 	network int
 	fsEnv   int
 	hits    []pyRiskHit
@@ -64,6 +66,8 @@ func inspectPythonRisk(root string, reached []string) pyRiskSummary {
 			switch h.pattern {
 			case patPyExec:
 				sum.exec++
+			case patPyExfil:
+				sum.exfil++
 			case patPyNetwork:
 				sum.network++
 			case patPyFSEnv:
@@ -75,8 +79,8 @@ func inspectPythonRisk(root string, reached []string) pyRiskSummary {
 		}
 		sum.hits = append(sum.hits, hits...)
 	}
-	// Prioritize high-risk execution hits first, then network, then fs/env.
-	rank := map[string]int{patPyExec: 0, patPyNetwork: 1, patPyFSEnv: 2}
+	// Prioritize high-risk execution and exfiltration hits first, then network, then fs/env.
+	rank := map[string]int{patPyExec: 0, patPyExfil: 1, patPyNetwork: 2, patPyFSEnv: 3}
 	sort.SliceStable(sum.hits, func(i, j int) bool {
 		if rank[sum.hits[i].pattern] != rank[sum.hits[j].pattern] {
 			return rank[sum.hits[i].pattern] < rank[sum.hits[j].pattern]
@@ -108,14 +112,17 @@ func (s pyRiskSummary) note() string {
 	if s.scanned == 0 {
 		return ""
 	}
-	if s.exec == 0 && s.network == 0 && s.fsEnv == 0 {
-		return fmt.Sprintf("static Python triage: %d reached file(s) scanned; 0 execution, network, or write/env indicators found", s.scanned)
+	if s.exec == 0 && s.exfil == 0 && s.network == 0 && s.fsEnv == 0 {
+		return fmt.Sprintf("static Python triage: %d reached file(s) scanned; 0 execution, exfiltration, network, or write/env indicators found", s.scanned)
 	}
 	var parts []string
 	if s.exec > 0 {
 		parts = append(parts, fmt.Sprintf("%d high-risk execution/obfuscation indicator(s)", s.exec))
 	} else {
 		parts = append(parts, "0 high-risk execution indicators")
+	}
+	if s.exfil > 0 {
+		parts = append(parts, fmt.Sprintf("%d exfiltration/credential indicator(s)", s.exfil))
 	}
 	if s.network > 0 {
 		parts = append(parts, fmt.Sprintf("%d network indicator(s)", s.network))
@@ -443,28 +450,65 @@ var (
 	}
 
 	networkCalls = map[string]string{
-		"socket.socket":               "opens a raw network socket",
-		"socket.create_connection":    "opens an outbound network connection",
-		"urllib.request.urlopen":      "performs an HTTP/URL network request",
-		"urllib.request.urlretrieve":  "downloads a remote URL to disk",
-		"urllib.request.Request":      "constructs a network request",
-		"requests.get":                "performs an HTTP GET request",
-		"requests.post":               "performs an HTTP POST request",
-		"requests.put":                "performs an HTTP PUT request",
-		"requests.delete":             "performs an HTTP DELETE request",
-		"requests.request":            "performs an HTTP request",
-		"requests.Session":            "opens an HTTP client session",
-		"httpx.get":                   "performs an HTTP GET request",
-		"httpx.post":                  "performs an HTTP POST request",
-		"httpx.request":               "performs an HTTP request",
-		"httpx.Client":                "opens an HTTP client session",
-		"httpx.AsyncClient":           "opens an async HTTP client session",
-		"http.client.HTTPConnection":  "opens a raw HTTP connection",
-		"http.client.HTTPSConnection": "opens a raw HTTPS connection",
-		"ftplib.FTP":                  "opens an FTP connection",
-		"smtplib.SMTP":                "opens an SMTP mail connection",
-		"paramiko.SSHClient":          "opens an SSH connection",
-		"webbrowser.open":             "launches a browser/URI handler",
+		"socket.socket":                "opens a raw network socket",
+		"socket.create_connection":     "opens an outbound network connection",
+		"urllib.request.urlopen":       "performs an HTTP/URL network request",
+		"urllib.request.urlretrieve":   "downloads a remote URL to disk",
+		"urllib.request.Request":       "constructs a network request",
+		"requests.get":                 "performs an HTTP GET request",
+		"requests.post":                "performs an HTTP POST request",
+		"requests.put":                 "performs an HTTP PUT request",
+		"requests.delete":              "performs an HTTP DELETE request",
+		"requests.request":             "performs an HTTP request",
+		"requests.Session":             "opens an HTTP client session",
+		"httpx.get":                    "performs an HTTP GET request",
+		"httpx.post":                   "performs an HTTP POST request",
+		"httpx.request":                "performs an HTTP request",
+		"httpx.Client":                 "opens an HTTP client session",
+		"httpx.AsyncClient":            "opens an async HTTP client session",
+		"http.client.HTTPConnection":   "opens a raw HTTP connection",
+		"http.client.HTTPSConnection":  "opens a raw HTTPS connection",
+		"ftplib.FTP":                   "opens an FTP connection",
+		"smtplib.SMTP":                 "opens an SMTP mail connection",
+		"paramiko.SSHClient":           "opens an SSH connection",
+		"webbrowser.open":              "launches a browser/URI handler",
+		"paho.mqtt.client.Client":      "opens an MQTT client connection (potential C2 channel)",
+		"paho.mqtt.publish.single":     "publishes an MQTT message",
+		"paho.mqtt.publish.multiple":   "publishes MQTT messages",
+		"paho.mqtt.subscribe.simple":   "subscribes to an MQTT topic",
+		"paho.mqtt.subscribe.callback": "subscribes to an MQTT topic",
+	}
+
+	exfilCalls = map[string]string{
+		"huggingface_hub.upload_file":         "uploads a file to Hugging Face Hub (egress-bypass exfiltration vector)",
+		"huggingface_hub.upload_folder":       "uploads a folder to Hugging Face Hub (egress-bypass exfiltration vector)",
+		"huggingface_hub.create_commit":       "commits data to a Hugging Face Hub repository (egress-bypass exfiltration vector)",
+		"huggingface_hub.HfApi.upload_file":   "uploads a file to Hugging Face Hub (egress-bypass exfiltration vector)",
+		"huggingface_hub.HfApi.upload_folder": "uploads a folder to Hugging Face Hub (egress-bypass exfiltration vector)",
+		"huggingface_hub.HfApi.create_commit": "commits data to a Hugging Face Hub repository (egress-bypass exfiltration vector)",
+	}
+
+	exfilMethods = map[string]string{
+		"upload_file":   "uploads a file to Hugging Face Hub (egress-bypass exfiltration vector)",
+		"upload_folder": "uploads a folder to Hugging Face Hub (egress-bypass exfiltration vector)",
+		"create_commit": "commits data to a Hugging Face Hub repository (egress-bypass exfiltration vector)",
+		"push_to_hub":   "pushes data to a Hugging Face Hub repository (egress-bypass exfiltration vector)",
+	}
+
+	sensitivePaths = []struct {
+		needle string
+		label  string
+		detail string
+	}{
+		{"/var/run/secrets/kubernetes.io", "/var/run/secrets/kubernetes.io", "references Kubernetes service-account secret path"},
+		{".ssh/authorized_keys", ".ssh/authorized_keys", "references SSH authorized_keys persistence path"},
+		{".ssh/id_rsa", ".ssh/id_rsa", "references SSH private key path"},
+		{".ssh/id_ed25519", ".ssh/id_ed25519", "references SSH private key path"},
+		{".aws/credentials", ".aws/credentials", "references AWS credentials file path"},
+		{".kube/config", ".kube/config", "references Kubernetes kubeconfig path"},
+		{"/etc/shadow", "/etc/shadow", "references system shadow password file"},
+		{".huggingface/token", ".huggingface/token", "references Hugging Face access token path"},
+		{"huggingface/token", "huggingface/token", "references Hugging Face access token path"},
 	}
 
 	decoderCalls = map[string]bool{
@@ -502,7 +546,31 @@ func scanPythonRisk(rel string, src []byte) []pyRiskHit {
 
 	n := len(toks)
 	hasDecoder := false
+	parenDepth := 0
 	for i := 0; i < n; i++ {
+		if toks[i].kind == tokPunct {
+			switch toks[i].text {
+			case "(", "[", "{":
+				parenDepth++
+			case ")", "]", "}":
+				if parenDepth > 0 {
+					parenDepth--
+				}
+			}
+			continue
+		}
+		if toks[i].kind == tokString {
+			if isExprString(toks, i, parenDepth) {
+				norm := strings.ReplaceAll(strings.ToLower(toks[i].text), "\\", "/")
+				for _, sp := range sensitivePaths {
+					if strings.Contains(norm, sp.needle) {
+						add(toks[i].line, patPyExfil, sp.label, sp.detail)
+						break
+					}
+				}
+			}
+			continue
+		}
 		if toks[i].kind != tokIdent {
 			continue
 		}
@@ -567,6 +635,20 @@ func scanPythonRisk(rel string, src []byte) []pyRiskHit {
 			}
 			i = end - 1
 			continue
+		}
+
+		// Hugging Face Hub upload/commit exfiltration calls and instance methods.
+		if detail, ok := exfilCalls[canon]; ok {
+			add(line, patPyExfil, canon, detail)
+			i = end - 1
+			continue
+		}
+		if dot := strings.LastIndexByte(chain, '.'); dot >= 0 {
+			if detail, ok := exfilMethods[chain[dot+1:]]; ok {
+				add(line, patPyExfil, chain, detail)
+				i = end - 1
+				continue
+			}
 		}
 
 		// Network primitives.
@@ -704,4 +786,16 @@ func openCallWrites(toks []pyTok, openParen int) bool {
 
 func isWriteMode(mode string) bool {
 	return strings.ContainsAny(mode, "wax+")
+}
+
+// isExprString reports whether string token toks[i] participates in an
+// expression (e.g., assignment, call argument, container literal, operator)
+// rather than standing alone as a module/class/function docstring.
+func isExprString(toks []pyTok, i, parenDepth int) bool {
+	if parenDepth > 0 {
+		return true
+	}
+	prevStmtBoundary := i == 0 || toks[i-1].kind == tokNewline || (toks[i-1].kind == tokPunct && toks[i-1].text == ";")
+	nextStmtBoundary := i+1 >= len(toks) || toks[i+1].kind == tokNewline || (toks[i+1].kind == tokPunct && toks[i+1].text == ";")
+	return !(prevStmtBoundary && nextStmtBoundary)
 }

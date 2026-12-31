@@ -65,6 +65,12 @@ func overrides(rel string, obj map[string]any) []override {
 					}
 				case k == "trust_remote_code" && truthy(x[k]):
 					out = append(out, trustField(rel+": "+prefix+k, x))
+				case k == "model_file":
+					if s, ok := x[k].(string); ok {
+						if o, ok := escapedModelFile(rel+": "+prefix+k, s); ok {
+							out = append(out, o)
+						}
+					}
 				}
 				walk(prefix+k+".", x[k], depth+1)
 			}
@@ -146,4 +152,42 @@ func jsonText(v any) string {
 		return fmt.Sprint(v)
 	}
 	return string(b)
+}
+
+// escapesModelDir reports whether a config path value escapes the model
+// directory (absolute path, Windows drive/UNC path, parent traversal, or URL).
+func escapesModelDir(v string) bool {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return false
+	}
+	ls := strings.ToLower(s)
+	if strings.Contains(ls, "://") {
+		return true
+	}
+	norm := strings.ReplaceAll(s, "\\", "/")
+	if strings.HasPrefix(norm, "/") {
+		return true
+	}
+	if len(norm) >= 2 && ((norm[0] >= 'A' && norm[0] <= 'Z') || (norm[0] >= 'a' && norm[0] <= 'z')) && norm[1] == ':' {
+		return true
+	}
+	clean := path.Clean(norm)
+	return clean == ".." || strings.HasPrefix(clean, "../")
+}
+
+// escapedModelFile FAILs a config.json model_file value that escapes the model
+// directory (mlx-vlm executes model_file without trust_remote_code, CVE-2026-5843).
+func escapedModelFile(where, value string) (override, bool) {
+	s := strings.TrimSpace(value)
+	if !escapesModelDir(s) {
+		return override{}, false
+	}
+	return override{
+		pattern: "config-code-target",
+		where:   where,
+		what:    s,
+		fail:    true,
+		detail:  "config.json model_file points outside the model directory; mlx-vlm executes model_file even with trust_remote_code=False (CVE-2026-5843 / mlx-vlm#2751)",
+	}, true
 }
