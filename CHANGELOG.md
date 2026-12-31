@@ -7,6 +7,27 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.2](https://github.com/defilantech/socair/compare/v0.1.1...v0.1.2) (2026-12-31)
+
+
+### Features
+
+* **adapter:** LoRA / PEFT adapter static security checks and spectral inspection ([29e7e63](https://github.com/defilantech/socair/commit/29e7e63534cece9f09478e37f1a7d6495d21a8d0))
+* **adapter:** LoRA / PEFT adapter static security checks and spectral inspection ([#424](https://github.com/defilantech/socair/issues/424)) ([#436](https://github.com/defilantech/socair/issues/436)) ([29e7e63](https://github.com/defilantech/socair/commit/29e7e63534cece9f09478e37f1a7d6495d21a8d0))
+* **chattemplate:** agentic tool-calling and reasoning probes (probes/v3) ([1fb53aa](https://github.com/defilantech/socair/commit/1fb53aa986985be02497231f2e048413f8bd04e5))
+* **chattemplate:** agentic tool-calling and reasoning probes (probes/v3) ([#422](https://github.com/defilantech/socair/issues/422)) ([#435](https://github.com/defilantech/socair/issues/435)) ([1fb53aa](https://github.com/defilantech/socair/commit/1fb53aa986985be02497231f2e048413f8bd04e5))
+* **chattemplate:** detect agent-directed shell stagers, prefilled tool calls, and standalone repo Modelfiles ([#438](https://github.com/defilantech/socair/issues/438)) ([#445](https://github.com/defilantech/socair/issues/445)) ([b29404b](https://github.com/defilantech/socair/commit/b29404bb1dc3f1b271af284acbcdef4ac07e5b0d))
+* **remotecode:** detect mlx-vlm model_file RCE, weightless squatting repos, and k8s/HF/SSH/MQTT exfil patterns ([#443](https://github.com/defilantech/socair/issues/443)) ([#446](https://github.com/defilantech/socair/issues/446)) ([9e22aa2](https://github.com/defilantech/socair/commit/9e22aa23c3cf9719cc726a52876969aba69dd2fc))
+* **remotecode:** pure-Go static risk triage for imported Python files ([#417](https://github.com/defilantech/socair/issues/417)) ([#433](https://github.com/defilantech/socair/issues/433)) ([ccf4afd](https://github.com/defilantech/socair/commit/ccf4afd264b8f61f24bae0a8154195c7e94ec115))
+* **render:** add SPDX 3.0.1 AI Profile export (--spdx) ([001767e](https://github.com/defilantech/socair/commit/001767ed35f30b6a59b9e485c265d1cec37cd426))
+* **render:** SPDX 3.0.1 AI Profile export (--spdx) ([#426](https://github.com/defilantech/socair/issues/426)) ([#434](https://github.com/defilantech/socair/issues/434)) ([001767e](https://github.com/defilantech/socair/commit/001767ed35f30b6a59b9e485c265d1cec37cd426))
+
+
+### Fixes
+
+* **inventory:** calibrate weight-printable-run for narrow-band F8_E4M3 NVFP4 MoE expert weight_scale tensors ([#444](https://github.com/defilantech/socair/issues/444)) ([#447](https://github.com/defilantech/socair/issues/447)) ([9268d6f](https://github.com/defilantech/socair/commit/9268d6f2499afa49dd6e29092abd09ad87c5e83e))
+* **pickle:** harden against nullifAI and EOP bypasses ([#420](https://github.com/defilantech/socair/issues/420)) ([#432](https://github.com/defilantech/socair/issues/432)) ([3775b31](https://github.com/defilantech/socair/commit/3775b3175c5fc1bc18cb5667f816ac46042f0f30))
+
 ## [0.1.1](https://github.com/defilantech/socair/compare/v0.1.0...v0.1.1) (2026-12-31)
 
 
