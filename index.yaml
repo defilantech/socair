@@ -5,6 +5,52 @@ entries:
       artifacthub.io/category: security
       artifacthub.io/images: |
         - name: socair
+          image: ghcr.io/defilantech/socair:0.1.2
+          platforms:
+            - linux/amd64
+            - linux/arm64
+      artifacthub.io/license: Apache-2.0
+      artifacthub.io/links: |
+        - name: Documentation
+          url: https://github.com/defilantech/socair/blob/main/docs/kubernetes.md
+        - name: Verify a release
+          url: https://github.com/defilantech/socair/blob/main/docs/verify-release.md
+        - name: Security policy
+          url: https://github.com/defilantech/socair/blob/main/SECURITY.md
+        - name: Issues
+          url: https://github.com/defilantech/socair/issues
+      artifacthub.io/prerelease: "false"
+    apiVersion: v2
+    appVersion: 0.1.2
+    created: "2026-12-31T20:19:52.880374175Z"
+    description: Socair's model intake airlock and wizard on Kubernetes. Stage open-weight
+      models, scan them, and promote only those whose attestation a trusted key signed,
+      before they reach the GPUs.
+    digest: 4080b97b4d2914f621294e7bab4fc0f62d6d5f528146d9e4cb117a3cb835aee3
+    home: https://socair.ai
+    icon: https://raw.githubusercontent.com/defilantech/socair/main/docs/brand/socair-icon-512.png
+    keywords:
+    - security
+    - supply-chain
+    - attestation
+    - ai
+    - models
+    - airlock
+    kubeVersion: '>=1.27.0-0'
+    maintainers:
+    - name: Defilan Technologies
+      url: https://github.com/defilantech
+    name: socair
+    sources:
+    - https://github.com/defilantech/socair
+    type: application
+    urls:
+    - https://github.com/defilantech/socair/releases/download/v0.1.2/socair-0.1.2.tgz
+    version: 0.1.2
+  - annotations:
+      artifacthub.io/category: security
+      artifacthub.io/images: |
+        - name: socair
           image: ghcr.io/defilantech/socair:0.1.1
           platforms:
             - linux/amd64
@@ -489,4 +535,4 @@ entries:
     urls:
     - https://github.com/defilantech/socair/releases/download/v0.1.0-rc.3/socair-0.1.0-rc.3.tgz
     version: 0.1.0-rc.3
-generated: "2026-12-31T02:22:31.29613399Z"
+generated: "2026-12-31T20:19:52.879497573Z"
