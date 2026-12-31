@@ -29,7 +29,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   Socair's defaults (none of the five), the remapped tokenizer and the
   near-miss template pass, the known-bad file is matched against no list (with
   none supplied, that check does not run), and the edited/abliterated weights
-  have no row that compares them, so Socair detects 96 of 107. Scores with the
+  have no row that compares them, so Socair detects 97 of 108. Scores with the
   cases that need an input left out follow the comparison table.
 - **The attacks are defanged.** Each case keeps the attack's structure (the
   gadget, the opcodes, the archive trick, the template construct) and swaps its
@@ -46,7 +46,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.28, 2026-12-31)
+## Socair (check set tier1/0.29, 2026-12-31)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
@@ -56,15 +56,15 @@ generated corpus, on 2026-12-12; CI does not re-run them.
 | Hash, provenance, lineage | 1 | 1 | 0 | 0 |
 | Known-bad hash match | 1 | 1 | 0 | 0 |
 | Pickle opcode scan | 30 | 30 | 0 | 0 |
-| Remote code | 19 | 18 | 0 | 1 |
+| Remote code | 20 | 19 | 0 | 1 |
 | Tensor reference | 2 | 2 | 0 | 0 |
 | Tokenizer config | 9 | 9 | 0 | 0 |
-| **All** | **107** | **101** | **3** | **3** |
+| **All** | **108** | **102** | **3** | **3** |
 
 Benign controls flagged (FAIL or LEAD on any row): 0 of 23.
 
 Five of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 96 of 107.
+with Socair's defaults it detects 97 of 108.
 
 Check set tier1/0.17 adds 12 attack cases and 1 control (`control-savedmodel`)
 covering reader CVE hardening (#166), validated weight-byte payload scanning
@@ -406,8 +406,9 @@ HTTPS URLs. No earlier case changed outcome.
 | `openvino-const-past-bin` | model directory | a Const whose range runs past the end of its .bin | Format and structure | NOT_TESTED |  |
 | `openvino-bin-tail` | model directory | an ELF executable appended to the .bin past every Const | Format and structure | NOT_TESTED |  |
 | `openvino-bin-pickle` | model directory | a protocol 0 pickle gadget as pytorch_model.bin, beside pytorch_model.xml, an IR whose u8 Const covers it | Pickle opcode scan | FAIL | critical |
-| `dir-remote-code` | model directory | auto_map pointing at repository code that runs a command | Remote code | LEAD | medium |
-| `dir-remote-code-imported` | model directory | auto_map naming a clean module that imports repository code that runs a command | Remote code | LEAD | medium |
+| `dir-remote-code` | model directory | auto_map pointing at repository code that runs a command | Remote code | LEAD | high |
+| `dir-remote-code-imported` | model directory | auto_map naming a clean module that imports repository code that runs a command | Remote code | LEAD | high |
+| `dir-remote-code-obfuscated-exec` | model directory | auto_map module executing base64-decoded payload via exec() | Remote code | LEAD | high |
 | `dir-remote-code-other-repo` | model directory | auto_map naming code in another repository, which the loader fetches | Remote code | LEAD | medium |
 | `dir-remote-code-outside-path` | model directory | auto_map naming a module by an absolute path outside the directory | Remote code | LEAD | medium |
 | `dir-remote-code-tiny-qwen2` | model directory | a tiny Qwen2-looking repository whose auto_map names a module that runs its payload at import, beside a model.safetensors with no tensors | Remote code | LEAD | medium |

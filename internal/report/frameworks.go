@@ -32,6 +32,10 @@ var patternSeverity = map[string]string{
 	"config-kernel-injection": SeverityCritical,
 	"config-unsafe-yaml-tag":  SeverityCritical,
 	"config-code-target":      SeverityHigh,
+	// Static risk triage indicators inside Python files imported by a model loader.
+	"remotecode-py-exec":    SeverityHigh,
+	"remotecode-py-network": SeverityMedium,
+	"remotecode-py-fs-env":  SeverityLow,
 	// TensorFlow SavedModel graph ops that execute code or access host files.
 	"savedmodel-code-op":        SeverityCritical,
 	"savedmodel-file-op":        SeverityHigh,

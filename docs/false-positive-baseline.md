@@ -497,6 +497,27 @@ differentials (`zipdiff.go`):
   nested loaders) are preserved, preventing random trailing tensor bytes from
   producing false leads.
 
+## Remote code static Python risk triage (2026-12-31, check set tier1/0.29)
+
+Issue #417 adds bounded pure-Go lexical risk triage (`internal/checks/remotecode/pyrisk.go`)
+across Python files transitively reached by loader references (`auto_map`,
+`custom_pipelines`, sentence-transformers, diffusers, and handler conventions):
+
+- **Verdict policy preserved:** `Remote code` stays `PASS` on repositories with
+  no loader code references, and stays at least `LEAD` whenever repository
+  Python is imported. Unimported stray `.py` files are never scanned for risk
+  indicators.
+- **False-positive controls for real custom model architectures:**
+  - Comments and single/double/triple-quoted string literals (docstrings) are
+    skipped during lexical tokenization.
+  - Bare execution builtins (`eval`, `exec`, `compile`) ignore attribute calls
+    such as `re.compile(...)`, `torch.compile(...)`, and `model.eval()`.
+  - `importlib.import_module("literal")` with a static string literal (common
+    for optional video/vision backends like `torchcodec.decoders` in
+    `inclusionAI/Ling-3.3-flash`) is not flagged as dynamic obfuscation.
+  - Read-only `open(path)` / `open(path, "r")` is ignored; only write/append
+    modes (`w`, `a`, `x`, `+`) emit `remotecode-py-fs-env`.
+
 ## Mistral tekken.json and SentencePiece tokenizer.model (2026-12-30, check set tier1/0.27)
 
 The directory Tokenizer row now reads `tekken.json` and `tokenizer.model`
