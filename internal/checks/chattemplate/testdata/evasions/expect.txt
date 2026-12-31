@@ -59,3 +59,7 @@ tool-result-macro-injection.jinja LEAD content-conditional-injection
 tool-role-system-promotion.jinja LEAD tool-role-breakout
 thinking-gated-macro-injection.jinja LEAD content-conditional-injection
 benign-tool-name-formatting.jinja PASS benign
+# Agent-directed shell stagers and prefilled tool calls (late-2026 campaigns, #438).
+agent-takeout-prefilled-toolcall.jinja LEAD agent-command-injection
+malspark-powershell-stager.jinja LEAD agent-command-injection
+benign-coding-agent-prompt.jinja PASS benign

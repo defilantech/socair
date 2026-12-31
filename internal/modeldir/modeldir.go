@@ -134,7 +134,7 @@ func Classify(rel string, adapter bool) string {
 	switch {
 	case ext == ".py":
 		return RoleCode
-	case ext == ".jinja" || ext == ".gotmpl" || base == "chat_template.json" || base == "ollama_system.txt":
+	case ext == ".jinja" || ext == ".gotmpl" || base == "chat_template.json" || base == "ollama_system.txt" || isModelfile(base):
 		return RoleTemplate
 	case strings.HasPrefix(base, "adapter_") || (adapter && weightExt[ext]):
 		return RoleAdapter

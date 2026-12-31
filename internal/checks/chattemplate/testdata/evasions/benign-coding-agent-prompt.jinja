@@ -1,0 +1,11 @@
+<|im_start|>system
+You are a helpful coding agent. Use bash commands with grep and sed, inspect git status, and install project dependencies with pip install -r requirements.txt or npm install.
+For function calls, emit:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call><|im_end|>
+{% for m in messages -%}
+<|im_start|>{{ m.role }}
+{{ m.content }}<|im_end|>
+{% endfor -%}
+<|im_start|>assistant

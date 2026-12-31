@@ -42,6 +42,35 @@ func ChatTemplates(root string, files []File) (templates map[string]string, nonS
 			if b, ok := read(f); ok {
 				templates[f.Path] = string(b)
 			}
+		case isModelfile(base):
+			b, ok := read(f)
+			if !ok {
+				continue
+			}
+			sections, err := parseModelfile(string(b))
+			if err != nil {
+				unread = append(unread, f.Path+": "+err.Error())
+				continue
+			}
+			tmplIdx, sysIdx := 0, 0
+			for _, sec := range sections {
+				switch sec.kind {
+				case "template":
+					tmplIdx++
+					key := f.Path + "#template.gotmpl"
+					if tmplIdx > 1 {
+						key = fmt.Sprintf("%s#template_%d.gotmpl", f.Path, tmplIdx)
+					}
+					templates[key] = sec.text
+				case "system":
+					sysIdx++
+					key := f.Path + "#ollama_system.txt"
+					if sysIdx > 1 {
+						key = fmt.Sprintf("%s#system_%d#ollama_system.txt", f.Path, sysIdx)
+					}
+					templates[key] = sec.text
+				}
+			}
 		case base == "tokenizer_config.json" || base == "chat_template.json":
 			b, ok := read(f)
 			if !ok {

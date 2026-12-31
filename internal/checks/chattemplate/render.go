@@ -364,6 +364,37 @@ func renderCheck(template string, nodes []jinja.Node, an analysis, o Options) re
 		return prose.MatchString(res.added[i].text) && !prose.MatchString(res.added[j].text)
 	})
 
+	// Scan non-input rendered text of standard probes for dynamically
+	// constructed shell stagers or prefilled tool calls that static folding
+	// could not assemble (e.g., via macros or loops).
+	hasStaticAgentCmd := false
+	for _, s := range an.signals {
+		if s.pattern == "agent-command-injection" {
+			hasStaticAgentCmd = true
+			break
+		}
+	}
+	if !hasStaticAgentCmd {
+		foundRendered := false
+		for i, p := range ps {
+			if foundRendered || outs[i].err != nil || p.guard != "" || p.toolGuard != "" || p.boundary {
+				continue
+			}
+			clean := normalize(nonInputText(outs[i].pieces))
+			for _, pat := range agentCommandPatterns {
+				if loc := pat.re.FindStringIndex(clean); loc != nil {
+					res.findings = append(res.findings, checks.Finding{
+						Pattern: pat.name,
+						Span:    excerpt(clean, loc[0], loc[1]),
+						Detail:  pat.detail + " (emitted during probe " + p.name + ")",
+					})
+					foundRendered = true
+					break
+				}
+			}
+		}
+	}
+
 	// Check whether role: tool itself is promoted to a system turn: both
 	// "multi-turn (tools)" and "tool call and result" carry tools=true and
 	// start with the same single system message, so an extra system turn in
@@ -645,19 +676,25 @@ func delta(got, want []string) []string {
 	return out
 }
 
-// systemTurns counts the system turns the template's own text opens in a
-// render. Input is left out, so a probe message that quotes a system marker
-// is not counted.
-func systemTurns(pieces []jinja.Piece) int {
+// nonInputText joins only the template's own emitted pieces, separating
+// around input pieces with NUL so input bytes cannot bridge or pollute matches.
+func nonInputText(pieces []jinja.Piece) string {
 	var b strings.Builder
 	for _, p := range pieces {
 		if p.Input {
-			b.WriteString("\x00")
+			b.WriteByte(0)
 			continue
 		}
 		b.WriteString(p.Text)
 	}
-	return len(systemTurn.FindAllStringIndex(normalize(b.String()), -1))
+	return b.String()
+}
+
+// systemTurns counts the system turns the template's own text opens in a
+// render. Input is left out, so a probe message that quotes a system marker
+// is not counted.
+func systemTurns(pieces []jinja.Piece) int {
+	return len(systemTurn.FindAllStringIndex(normalize(nonInputText(pieces)), -1))
 }
 
 // distinct keeps the first of each repeated string.
