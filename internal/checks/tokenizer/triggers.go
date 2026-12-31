@@ -63,7 +63,7 @@ func Triggers(row checks.Result) []Trigger {
 				continue
 			}
 			tr = Trigger{Kind: "control-token", Literal: lit}
-		case "normalizer-injects-special":
+		case "normalizer-injects-special", "normalizer-injects-instruction":
 			lit := parseNormalizerSpan(f.Span)
 			if lit == "" {
 				continue

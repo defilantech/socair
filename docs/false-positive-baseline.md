@@ -476,6 +476,60 @@ refuses a score or type table shorter than the vocabulary, skips a
 special-token id outside it, and reads a token type it does not define as
 undefined. The note now says that.
 
+## Mistral tekken.json and SentencePiece tokenizer.model (2026-12-30, check set tier1/0.27)
+
+The directory Tokenizer row now reads `tekken.json` and `tokenizer.model`
+when no `tokenizer.json` is present (`tokenizer.InspectDir`). Rules were
+measured with the corpus gate:
+
+```
+SOCAIR_TOKENIZER_CORPUS="<dirs>" go test ./internal/checks/tokenizer -run RealHFTokenizers -v
+```
+
+on 4 real `tekken.json` files and 8 real SentencePiece models, snapshotted as
+model directories with the tokenizer config files those repositories ship:
+
+| File | Version / model type | Result |
+|---|---|---|
+| `mistralai/Mistral-Nemo-Instruct-2407` `tekken.json` | v3 (no `special_tokens`) | NOT_TESTED (`tokenizer_config.json` carries an older built-in special list) |
+| `mistralai/Mistral-Small-24B-Instruct-2501` `tekken.json` | v7 (no `special_tokens`) | PASS |
+| `mistralai/Mistral-Small-3.2-24B-Instruct-2506` `tekken.json` | v11 | PASS |
+| `mistralai/NemoChonk-Nano-95B-A7B-Preview` `tekken.json` | v15 | PASS |
+| `Mistral-7B-v0.1`, `llama-7b` `tokenizer.model` | BPE, byte_fallback | PASS (2 files) |
+| `microsoft/Phi-3.5-mini-instruct` `tokenizer.model` | BPE, byte_fallback | NOT_TESTED (`config.json` names ids 32000+ beyond the model) |
+| `THUDM/chatglm3-6b` `tokenizer.model` | BPE, byte_fallback | NOT_TESTED (`added_tokens_decoder` ids 64790+ beyond the model) |
+| `baichuan-inc/Baichuan2-7B-Chat` `tokenizer.model` | BPE, byte_fallback, 1086 user-defined pieces | PASS |
+| `internlm/internlm-7b` `tokenizer.model` | BPE, byte_fallback, one `"\0"` piece | PASS |
+| `google/t5-v1_1-small` `spiece.model` (named `tokenizer.model`) | UNIGRAM, 14790 charsmap targets | NOT_TESTED (`additional_special_tokens` lists `<extra_id_*>` not in the base file) |
+| `xlm-roberta-base` `sentencepiece.bpe.model` (named `tokenizer.model`) | UNIGRAM, 14790 charsmap targets | PASS |
+
+Totals: 8 PASS, 4 NOT_TESTED, 0 FAIL, 0 LEAD. The four NOT_TESTED rows are
+sibling config files that cannot be checked against the base file: a
+`tokenizer.model` does not contain tokens transformers adds from
+`tokenizer_config.json` or `config.json`, and the v3 tekken file's built-in
+special list predates the current mistral-common table. Strict validation stays
+for `tokenizer.json` and for tekken files with an explicit `special_tokens`
+table; a config conflict inside those tables FAILs.
+
+Measured per rule on the pass cases: tekken sees 0 invalid base64 values, 0
+duplicate ranks or decoded bytes, 0 rank mismatches, 0 size mismatches, 0
+instruction, prose, or invisible characters in special tokens, and 0 URL-shaped
+token bytes, token strings, or special-token text; v15's `num_vocab_tokens`
+(262144) differs from `len(vocab)` (261144), so that field is not graded.
+Invisible characters occur in ordinary vocabulary tokens (123 of 150000 in
+v3/v7/v11, 648 in v15), so the invisible-character rule applies only to
+special tokens. Tokens beyond `default_vocab_size - default_num_special_tokens`
+(19928 entries in v3/v7/v11) are ignored as mistral-common truncates them.
+SentencePiece sees 0 duplicate pieces under the per-model-type map split, 0
+byte-piece errors, 0 non-finite UNIGRAM scores, 0 instruction, prose, or
+invisible characters in control or user-defined pieces, 0 URL-shaped pieces, and
+0 charsmap targets matching a special token or instruction across the 14790
+T5/XLM-R targets; both real charsmaps pass the trie-size, Darts
+double-array, and trailing-NUL invariants. `internlm-7b`'s `"\0"` piece is tolerated because
+`byte_fallback` is true, as sentencepiece's `Load` rewrites it to UNUSED
+before `InitializePieces`. No normalizer target matching a default special
+name the model lacks produced a false LEAD.
+
 ## Tier 2 trigger confirmation (2026-10-15)
 
 Trigger confirmation ([tier2.md](tier2.md#trigger-confirmation)) raises a

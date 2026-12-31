@@ -141,6 +141,7 @@ func Classify(rel string, adapter bool) string {
 	case weightExt[ext]:
 		return RoleWeights
 	case base == "tokenizer.json" || base == "tokenizer_config.json" || base == "tokenizer.model" ||
+		base == "tekken.json" ||
 		base == "vocab.json" || base == "vocab.txt" || base == "merges.txt" || base == "special_tokens_map.json" ||
 		base == "added_tokens.json" || strings.HasSuffix(base, ".tiktoken"):
 		return RoleTokenizer

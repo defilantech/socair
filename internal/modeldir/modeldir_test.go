@@ -130,6 +130,7 @@ func TestClassify(t *testing.T) {
 		"model-00001-of-00002.safetensors": RoleWeights, "pytorch_model.bin": RoleWeights,
 		"config.json": RoleConfig, "video_preprocessor_config.json": RoleConfig, "model.safetensors.index.json": RoleConfig,
 		"tokenizer.json": RoleTokenizer, "tokenizer_config.json": RoleTokenizer, "tokenizer.model": RoleTokenizer,
+		"tekken.json":         RoleTokenizer,
 		"chat_template.jinja": RoleTemplate, "additional_chat_templates/tool.jinja": RoleTemplate,
 		"modeling_custom.py": RoleCode, "README.md": RoleOther, "adapter_config.json": RoleAdapter,
 	} {

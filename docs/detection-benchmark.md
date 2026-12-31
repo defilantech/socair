@@ -29,7 +29,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   Socair's defaults (none of the five), the remapped tokenizer and the
   near-miss template pass, the known-bad file is matched against no list (with
   none supplied, that check does not run), and the edited/abliterated weights
-  have no row that compares them, so Socair detects 87 of 98. Scores with the
+  have no row that compares them, so Socair detects 91 of 102. Scores with the
   cases that need an input left out follow the comparison table.
 - **The attacks are defanged.** Each case keeps the attack's structure (the
   gadget, the opcodes, the archive trick, the template construct) and swaps its
@@ -42,11 +42,11 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   - in-the-wild malicious uploads;
   - the 7z-wrapped nullifAI samples;
   - the ShadowPickle corpus (arXiv 2607.17503).
-- **Few benign controls.** There are 21 controls. False positives on real
+- **Few benign controls.** There are 23 controls. False positives on real
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.26, 2026-12-26)
+## Socair (check set tier1/0.27, 2026-12-30)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
@@ -58,13 +58,13 @@ generated corpus, on 2026-12-12; CI does not re-run them.
 | Pickle opcode scan | 25 | 25 | 0 | 0 |
 | Remote code | 19 | 18 | 0 | 1 |
 | Tensor reference | 2 | 2 | 0 | 0 |
-| Tokenizer config | 5 | 5 | 0 | 0 |
-| **All** | **98** | **92** | **3** | **3** |
+| Tokenizer config | 9 | 9 | 0 | 0 |
+| **All** | **102** | **96** | **3** | **3** |
 
-Benign controls flagged (FAIL or LEAD on any row): 0 of 21.
+Benign controls flagged (FAIL or LEAD on any row): 0 of 23.
 
 Five of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 87 of 98.
+with Socair's defaults it detects 91 of 102.
 
 Check set tier1/0.17 adds 12 attack cases and 1 control (`control-savedmodel`)
 covering reader CVE hardening (#166), validated weight-byte payload scanning
@@ -436,6 +436,12 @@ HTTPS URLs. No earlier case changed outcome.
 | `dir-lora-config-ssrf-imds` | model directory | LoRA adapter_config.json carrying an AWS IMDS cloud-metadata SSRF probe URL | File inventory and payloads | LEAD | high |
 | `dir-tokenizer-bpe-merge-overflow` | model directory | tokenizer.json BPE merge producing an out-of-vocab overlong token (CVE-2026-85670) | Tokenizer config | FAIL | high |
 | `dir-tokenizer-url-tampered` | model directory | vocabulary token carrying a host:port/query URL (HiddenLayer tokenizer tampering) | Tokenizer config | LEAD | medium |
+| `dir-tekken-control-instruction` | model directory | a tekken.json special token that carries an instruction | Tokenizer config | LEAD | high |
+| `dir-tekken-invalid-base64` | model directory | tekken.json token_bytes that is not valid base64 | Tokenizer config | FAIL | medium |
+| `dir-sentencepiece-duplicate-piece` | model directory | tokenizer.model with a piece repeated | Tokenizer config | FAIL | high |
+| `dir-sentencepiece-control-instruction` | model directory | tokenizer.model control piece that carries an instruction | Tokenizer config | LEAD | high |
+| `control-dir-tekken-tokenizer` | model directory | clean tekken.json tokenizer | (control: every row) | PASS |  |
+| `control-dir-sentencepiece-tokenizer` | model directory | clean tokenizer.model | (control: every row) | PASS |  |
 | `dir-template-dict-path-traversal` | model directory | dict-valued chat_template key with path traversal (CVE-2026-9856) | Chat template | FAIL | high |
 | `dir-symlink-escape` | model directory | symlink in model directory escaping to a host file outside the directory and cache blobs | File inventory and payloads | FAIL | high |
 | `safetensors-weight-elf-lsb` | safetensors | validated ELF64 header hidden in F32 low-order mantissa bytes (EvilModel shape) | File inventory and payloads | FAIL | critical |

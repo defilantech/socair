@@ -69,7 +69,7 @@ Real-corpus gates, run before and after a detection change (see "False positives
 
 - Chat templates: `SOCAIR_TEMPLATE_CORPUS=<dir of .jinja> go test ./internal/checks/chattemplate -run RealTemplates -v`
 - Safetensors layout: `SOCAIR_SAFETENSORS_CORPUS=<dirs> go test ./internal/checks/structure -run RealSafetensors -v`
-- HF tokenizers: `SOCAIR_TOKENIZER_CORPUS="<dirs>" go test ./internal/checks/tokenizer -run RealHFTokenizers -v`
+- Tokenizer files: `SOCAIR_TOKENIZER_CORPUS="<dirs>" go test ./internal/checks/tokenizer -run RealHFTokenizers -v`
 - Pickle sniffing: `SOCAIR_PICKLE_SNIFF_CORPUS=<dirs> go test ./internal/checks/pickle -run RealSniff -v`
 - ONNX: `SOCAIR_ONNX_CORPUS=<dirs> go test ./internal/checks/structure -run RealONNX -v`
 - OpenVINO IR: `SOCAIR_OPENVINO_CORPUS=<dirs> go test ./internal/checks/structure -run RealOpenVINO -v`
@@ -156,7 +156,7 @@ Real-corpus gates, run before and after a detection change (see "False positives
 
 - `socair scan <dir>` (`internal/modeldir`, `engine/scandir.go`) treats a Hugging Face repo or cache snapshot as one artifact. Every file is snapshotted and hashed; the subject is the digest of a canonical manifest (`socair.modeldir/v1`, OMS-style: one subject, per-file hashes in `artifact.files`), and `report.Validate` recomputes it from the listed files.
 - Per-file checks merge into one row each via `checks.Merge` (worst wins, non-PASS files named).
-- The Tokenizer row reads the HF tokenizer files (`tokenizer.InspectHF`, rules measured on 62 real tokenizers).
+- The Tokenizer row reads `tokenizer.json` and its configs, or, with no `tokenizer.json`, Mistral `tekken.json` or a SentencePiece `tokenizer.model` (`tokenizer.InspectDir`, rules measured on 62 HF tokenizers, 4 real tekken files, and 8 real SentencePiece models).
 - A directory adds shard-index validation (`structure.ValidateIndex`) and the Remote code row (`checks/remotecode`), a LEAD for the Python a loader would import: a module an `auto_map` (any JSON, any depth), `custom_pipelines`, a sentence-transformers class outside `sentence_transformers.*`, or diffusers' `model_index.json` names; `custom_generate/generate.py`, or `handler.py`, `pipeline.py`, or `code/inference.py` at the root; and the repository files those import, transitively. A reference to another repository, to a path outside the directory, or (auto_map, `custom_pipelines`, diffusers) to a module the directory lacks is a LEAD. Any other script is listed in the notes, not judged. Configs are decoded as Python's json module decodes them (`NaN`, `Infinity`).
 - A file reaches the Pickle row by its extension or by its bytes (`pickle.Sniff`: a protocol 2 to 5 stream that walks, or a torch.save zip; not protocol 0/1 text, safetensors, GGUF, or TorchScript archives, which stay named as unscanned archives). A directory with no pickle says so in File inventory's notes.
 - The pickle grammar's untyped storage class is `torch.storage.UntypedStorage`, as torch.save writes it for `_rebuild_tensor_v3` dtypes (float8, uint16/32/64, …); `torch.UntypedStorage`, the same class, is accepted with identical checks. An untyped storage in a legacy (pre-zip) stream is a LEAD, since torch's legacy loader cannot read one. `pickle/pickletest` writes torch.save's bytes (vector `torch-v3-uint16` is torch 2.14.1's `data.pkl`). The dtype table holds `bcomplex32` (4 bytes), and a `torch.cuda` storage class is accepted only where torch.cuda defines one (`cudaStorageTypes`, its twelve legacy typed classes).
