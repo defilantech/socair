@@ -2334,6 +2334,12 @@ Re-measured against all 73 real templates from `ggml-org/llama.cpp@bd4eeaa047` v
 
 Verified across all existing `remotecode` unit/corpus tests, benign non-Python `model_file` configs, docstrings and comments mentioning sensitive paths (`/var/run/secrets/kubernetes.io`, `.ssh/authorized_keys`, `.aws/credentials`, `.kube/config`), and all detection benchmark controls: **0 false positives**.
 
+## Narrow-band `F8_E4M3` NVFP4 MoE expert `weight_scale` calibration (2026-12-31, check set tier1/0.34)
+
+Full-shard Tier 1 scanning of `lyber-ai/Ling-3.3-Flash-Cyber-NVFP4` (356.22 GiB, 47 safetensors files, 12,288 tensors per shard) on `tier1/0.27` passed 46 of 47 shards cleanly, and raised 4 `weight-printable-run` `LEAD`s on `model-00043-of-00045.safetensors` (`data+568590080` raw/u32-low-2bytes, `data+568748800` u16-low-byte, `data+569075456` u32-low-byte). Direct byte inspection confirmed all 4 offsets landed inside `F8_E4M3` NVFP4 MoE expert block scale tensors (`model.layers.69.mlp.experts.158.{gate_proj,up_proj}.weight_scale`): zero whitespace, zero uppercase, heavily clustered in `0x64..0x75` (`'d'..'u'`) with low-scale dips into `0x22..0x39`.
+
+`tier1/0.34` (#444) tightens `matchesPayloadAlphabet` rule 3 (zero-space minified code/JSON/URLs) in `internal/checks/inventory/weights.go` to require `>= 10%` low-ASCII delimiters (`0x22..0x3e`), `>= 6%` core code punctuation (`().,'"/`), and core punctuation at least 3x non-delimiter low-ASCII symbols (`!#$%&*`). Synthetic narrow-band `F8_E4M3` MoE scale distributions (6%-20% low-scale dip rates across 32 KiB) now `PASS` with 0 leads, while minified JS, Python, JSON, URL lists, shell scripts, Base64, hex, spaced cleartext, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
