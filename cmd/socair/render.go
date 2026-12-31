@@ -12,6 +12,7 @@ import (
 	"github.com/defilantech/socair/internal/render/cyclonedx"
 	"github.com/defilantech/socair/internal/render/pdf"
 	"github.com/defilantech/socair/internal/render/sarif"
+	"github.com/defilantech/socair/internal/render/spdx"
 	"github.com/defilantech/socair/internal/report"
 )
 
@@ -31,10 +32,10 @@ import (
 // Flags may appear before or after the path.
 func renderCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("artifact", "attestation", "cyclonedx", "pdf", "report", "sarif", "store", "trusted"); err != nil {
+	if err := fs.allow("artifact", "attestation", "cyclonedx", "pdf", "report", "sarif", "spdx", "store", "trusted"); err != nil {
 		return err
 	}
-	for _, k := range []string{"pdf", "sarif", "cyclonedx", "report", "attestation", "trusted", "store", "artifact"} {
+	for _, k := range []string{"pdf", "sarif", "cyclonedx", "spdx", "report", "attestation", "trusted", "store", "artifact"} {
 		if fs.bare[k] {
 			return fmt.Errorf("--%s needs a value", k)
 		}
@@ -42,7 +43,7 @@ func renderCmd(args []string) error {
 	if len(fs.pos) > 1 {
 		return fmt.Errorf("unexpected extra argument %q", fs.pos[1])
 	}
-	pdfOut, sarifOut, bomOut := fs.val("pdf"), fs.val("sarif"), fs.val("cyclonedx")
+	pdfOut, sarifOut, bomOut, spdxOut := fs.val("pdf"), fs.val("sarif"), fs.val("cyclonedx"), fs.val("spdx")
 
 	sources := 0
 	for _, given := range []bool{len(fs.pos) == 1, fs.val("report") != "", fs.val("attestation") != ""} {
@@ -51,7 +52,7 @@ func renderCmd(args []string) error {
 		}
 	}
 	if sources != 1 {
-		return fmt.Errorf("usage: socair render (<path> | --report <report.json> | --attestation <r.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]) [--pdf out.pdf] [--sarif out.json] [--cyclonedx out.json]")
+		return fmt.Errorf("usage: socair render (<path> | --report <report.json> | --attestation <r.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]) [--pdf out.pdf] [--sarif out.json] [--cyclonedx out.json] [--spdx out.spdx.json]")
 	}
 
 	var d *report.Document
@@ -99,6 +100,13 @@ func renderCmd(args []string) error {
 			return err
 		}
 		fmt.Fprintln(os.Stderr, "wrote", bomOut)
+		wrote = true
+	}
+	if spdxOut != "" {
+		if err := writeFile(spdxOut, func(f *os.File) error { return spdx.Render(f, d) }); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "wrote", spdxOut)
 		wrote = true
 	}
 	if wrote {
