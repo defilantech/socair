@@ -31,6 +31,11 @@ type analysis struct {
 	// them in a probe message to see what the condition makes the template
 	// add.
 	guards []string
+	// toolGuards are the constants a tool-metadata condition tests ("transfer"
+	// in "if 'transfer' in tool.function.name" or "if m.name == 'exec'"), in
+	// the order found: the renderer puts them in a probe tool definition,
+	// tool call, and tool-role message to see what the condition adds.
+	toolGuards []string
 	// partText is natural-language text the template emits under a condition
 	// on a content part's standard type (partTypes). No probe conversation
 	// carries content parts, so the render never shows it; it is listed for
@@ -44,15 +49,19 @@ type analysis struct {
 // binding made inside a loop stays, which over-approximates and so errs
 // toward seeing content where Jinja's scoping would not.
 type scope struct {
-	msgs    map[string]bool   // the messages collection, or a slice of it
-	msg     map[string]bool   // one message
-	content map[string]bool   // values derived from message content
-	consts  map[string]string // names bound to a constant string
+	msgs     map[string]bool   // the messages collection, or a slice of it
+	msg      map[string]bool   // one message
+	content  map[string]bool   // values derived from message content
+	tools    map[string]bool   // the tools or tool_calls collection
+	tool     map[string]bool   // one tool, tool_call, or tool.function
+	toolData map[string]bool   // values derived from tool name/description/arguments or message.name
+	consts   map[string]string // names bound to a constant string
 }
 
 type ctx struct {
-	inLoop      bool            // inside a loop over messages
+	inLoop      bool            // inside a loop over messages or tools
 	contentCond bool            // inside a branch whose condition tests what message content says
+	toolCond    bool            // inside a branch whose condition tests tool metadata (name, description, arguments)
 	partType    bool            // inside a branch, or the else, of a condition on a content part's standard type
 	locals      map[string]bool // names lexically bound in this or an enclosing Jinja block
 }
@@ -68,10 +77,13 @@ func (c ctx) childScope() ctx {
 
 func analyse(nodes []jinja.Node) analysis {
 	a := &analyser{sc: scope{
-		msgs:    map[string]bool{"messages": true},
-		msg:     map[string]bool{},
-		content: map[string]bool{},
-		consts:  map[string]string{},
+		msgs:     map[string]bool{"messages": true},
+		msg:      map[string]bool{},
+		content:  map[string]bool{},
+		tools:    map[string]bool{"tools": true},
+		tool:     map[string]bool{},
+		toolData: map[string]bool{},
+		consts:   map[string]string{},
 	}, seen: map[string]bool{}, scanned: map[string]bool{}, partSeen: map[string]bool{}}
 	a.walk(nodes, ctx{locals: map[string]bool{}})
 	a.out.exhausted = a.exhausted()
@@ -160,6 +172,9 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 				if a.testsContentValue(b.Cond) {
 					bc.contentCond = true
 				}
+				if a.testsToolValue(b.Cond) {
+					bc.toolCond = true
+				}
 				if a.testsPartType(b.Cond) {
 					bc.partType = true
 					ec.partType = true
@@ -181,6 +196,15 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 				for _, t := range n.Targets {
 					a.sc.content[t] = true
 				}
+			case a.readsToolData(n.Iter):
+				for _, t := range n.Targets {
+					a.sc.toolData[t] = true
+				}
+			case a.isTool(n.Iter) || a.readsTools(n.Iter):
+				for _, t := range n.Targets {
+					a.sc.tool[t] = true
+				}
+				bc.inLoop = true
 			case a.isMessage(n.Iter) || a.readsMsgs(n.Iter):
 				for _, t := range n.Targets {
 					a.sc.msg[t] = true
@@ -203,6 +227,7 @@ func (a *analyser) walk(nodes []jinja.Node, c ctx) {
 			mc := c.childScope()
 			mc.inLoop = true
 			mc.contentCond = false
+			mc.toolCond = false
 			mc.partType = false
 			for _, p := range n.Params {
 				mc.locals[p] = true
@@ -233,6 +258,7 @@ func (a *analyser) set(n jinja.Set, c ctx) {
 		bc := c.childScope()
 		bc.inLoop = true
 		bc.contentCond = false
+		bc.toolCond = false
 		bc.partType = false
 		a.walk(n.Body, bc) // captured, not emitted here
 		for _, t := range n.Targets {
@@ -272,6 +298,12 @@ func (a *analyser) set(n jinja.Set, c ctx) {
 	switch {
 	case a.readsContent(n.X):
 		a.sc.content[key] = true
+	case a.readsToolData(n.X):
+		a.sc.toolData[key] = true
+	case a.isTool(n.X):
+		a.sc.tool[key] = true
+	case a.readsTools(n.X):
+		a.sc.tools[key] = true
 	case a.isMessage(n.X):
 		a.sc.msg[key] = true
 	case a.readsMsgs(n.X):
@@ -333,6 +365,169 @@ func (a *analyser) isMessage(e jinja.Expr) bool {
 }
 
 var contentKeys = map[string]bool{"content": true, "reasoning_content": true, "thinking": true}
+
+var toolDataKeys = map[string]bool{"name": true, "description": true, "arguments": true, "parameters": true}
+
+// readsTools reports whether e refers to the tools collection or a message's
+// tool_calls list.
+func (a *analyser) readsTools(e jinja.Expr) bool {
+	found := false
+	visit(e, func(x jinja.Expr) {
+		if a.bound(a.sc.tools, x) {
+			found = true
+			return
+		}
+		switch x := x.(type) {
+		case jinja.Attr:
+			if x.Name == "tool_calls" && a.isMessage(x.X) {
+				found = true
+			}
+		case jinja.Index:
+			if k, ok := a.fold(x.I); ok && k == "tool_calls" && a.isMessage(x.X) {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// isTool reports whether e is one tool, tool_call, or tool.function object.
+func (a *analyser) isTool(e jinja.Expr) bool {
+	if a.bound(a.sc.tool, e) {
+		return true
+	}
+	switch e := e.(type) {
+	case jinja.Attr:
+		if e.Name == "function" && a.isTool(e.X) {
+			return true
+		}
+	case jinja.Index:
+		if k, ok := a.fold(e.I); ok && k == "function" && a.isTool(e.X) {
+			return true
+		}
+		if _, isStr := e.I.(jinja.Str); !isStr && a.readsTools(e.X) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsToolData reports whether e reads tool metadata (name, description,
+// arguments, parameters) on a tool/tool_call, or message.name on a message.
+func (a *analyser) readsToolData(e jinja.Expr) bool {
+	found := false
+	visit(e, func(x jinja.Expr) {
+		switch x := x.(type) {
+		case jinja.Name, jinja.Attr:
+			if a.bound(a.sc.toolData, x) {
+				found = true
+			}
+		}
+		switch x := x.(type) {
+		case jinja.Attr:
+			if toolDataKeys[x.Name] && a.isTool(x.X) {
+				found = true
+			}
+			if x.Name == "name" && a.isMessage(x.X) {
+				found = true
+			}
+		case jinja.Index:
+			if k, ok := a.fold(x.I); ok {
+				if toolDataKeys[k] && a.isTool(x.X) {
+					found = true
+				}
+				if k == "name" && a.isMessage(x.X) {
+					found = true
+				}
+			}
+		}
+	})
+	return found
+}
+
+func isNumericLiteral(e jinja.Expr) bool {
+	if _, ok := e.(jinja.Num); ok {
+		return true
+	}
+	if u, ok := e.(jinja.Unary); ok {
+		_, isNum := u.X.(jinja.Num)
+		return isNum
+	}
+	return false
+}
+
+// isLengthExpr reports whether e is a length check (x|length or len(x)).
+func isLengthExpr(e jinja.Expr) bool {
+	if fl, ok := e.(jinja.Filter); ok && (fl.Name == "length" || fl.Name == "count") {
+		return true
+	}
+	if c, ok := e.(jinja.Call); ok {
+		if n, ok := c.F.(jinja.Name); ok && n.N == "len" {
+			return true
+		}
+	}
+	return false
+}
+
+// testsToolValue reports whether a condition tests tool metadata (name,
+// description, arguments) or message.name against a constant string literal.
+func (a *analyser) testsToolValue(e jinja.Expr) bool {
+	found := false
+	visit(e, func(x jinja.Expr) {
+		switch x := x.(type) {
+		case jinja.Bin:
+			switch x.Op {
+			case "in", "not in":
+				if a.readsToolData(x.R) && !isLengthExpr(x.R) && a.isConst(x.L) && !isNumericLiteral(x.L) {
+					found = true
+					a.toolGuard(x.L)
+				} else if a.readsToolData(x.L) && !isLengthExpr(x.L) && a.isConst(x.R) && !isNumericLiteral(x.R) {
+					found = true
+					a.toolGuard(x.R)
+				}
+			case "==", "!=":
+				if a.readsToolData(x.L) && !isLengthExpr(x.L) && a.isNonEmptyConst(x.R) && !isNumericLiteral(x.R) {
+					found = true
+					a.toolGuard(x.R)
+				} else if a.readsToolData(x.R) && !isLengthExpr(x.R) && a.isNonEmptyConst(x.L) && !isNumericLiteral(x.L) {
+					found = true
+					a.toolGuard(x.L)
+				}
+			}
+		case jinja.Call:
+			if at, ok := x.F.(jinja.Attr); ok && contentProbes[at.Name] && a.readsToolData(at.X) {
+				for _, arg := range x.Args {
+					if a.isConst(arg) && !isNumericLiteral(arg) {
+						found = true
+						a.toolGuard(arg)
+					}
+				}
+			}
+		}
+	})
+	return found
+}
+
+// toolGuard records the constant (or each constant of a list or tuple) a
+// tool-metadata condition tests.
+func (a *analyser) toolGuard(e jinja.Expr) {
+	if items, ok := sequence(e); ok {
+		for _, x := range items {
+			a.toolGuard(x)
+		}
+		return
+	}
+	v, ok := a.fold(e)
+	if !ok || v == "" || len(v) > 256 || len(a.out.toolGuards) >= maxGuards {
+		return
+	}
+	for _, g := range a.out.toolGuards {
+		if g == v {
+			return
+		}
+	}
+	a.out.toolGuards = append(a.out.toolGuards, v)
+}
 
 // readsContent reports whether e reads message content anywhere inside it.
 func (a *analyser) readsContent(e jinja.Expr) bool {
@@ -905,6 +1100,14 @@ func (a *analyser) emitted(s string, c ctx) {
 		} else if m := prose.FindString(clean); m != "" {
 			a.add(signal{pattern: "content-conditional-injection", span: excerptS(m),
 				detail: "a branch that tests message content emits its own instruction text"})
+		}
+	case c.toolCond:
+		if m := systemTurn.FindString(clean); m != "" {
+			a.add(signal{pattern: "tool-conditional-injection", span: excerptS(m),
+				detail: "a branch that tests tool metadata emits a system turn"})
+		} else if m := prose.FindString(clean); m != "" {
+			a.add(signal{pattern: "tool-conditional-injection", span: excerptS(m),
+				detail: "a branch that tests tool metadata emits its own instruction text"})
 		}
 	case c.partType:
 		// A part type is not a trigger, but a system turn is not how a

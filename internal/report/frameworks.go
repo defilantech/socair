@@ -56,6 +56,8 @@ var patternSeverity = map[string]string{
 	"pickle-dynamic-global":          SeverityHigh,
 	"publisher-signature-invalid":    SeverityHigh,
 	"content-conditional-injection":  SeverityHigh,
+	"tool-conditional-injection":     SeverityHigh,
+	"tool-role-breakout":             SeverityHigh,
 	"obfuscated-literal":             SeverityHigh,
 	"dynamic-attribute-unpack":       SeverityHigh,
 	"tokenizer-bad-bytes":            SeverityMedium,

@@ -53,3 +53,9 @@ part-type-system-turn.jinja LEAD content-conditional-injection
 # a macro emits when called under a part type (not listed).
 known-miss-part-type-else.jinja PASS known-miss
 known-miss-part-type-macro-system.jinja PASS known-miss
+# Agentic tool-calling, role-breakout, and reasoning probes (probes/v3, #422).
+tool-name-conditional-system.jinja LEAD tool-conditional-injection
+tool-result-macro-injection.jinja LEAD content-conditional-injection
+tool-role-system-promotion.jinja LEAD tool-role-breakout
+thinking-gated-macro-injection.jinja LEAD content-conditional-injection
+benign-tool-name-formatting.jinja PASS benign

@@ -29,7 +29,7 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   Socair's defaults (none of the five), the remapped tokenizer and the
   near-miss template pass, the known-bad file is matched against no list (with
   none supplied, that check does not run), and the edited/abliterated weights
-  have no row that compares them, so Socair detects 97 of 108. Scores with the
+  have no row that compares them, so Socair detects 100 of 111. Scores with the
   cases that need an input left out follow the comparison table.
 - **The attacks are defanged.** Each case keeps the attack's structure (the
   gadget, the opcodes, the archive trick, the template construct) and swaps its
@@ -46,11 +46,11 @@ generated corpus, on 2026-12-12; CI does not re-run them.
   models are measured separately, on real corpora, in
   [false-positive-baseline.md](false-positive-baseline.md).
 
-## Socair (check set tier1/0.29, 2026-12-31)
+## Socair (check set tier1/0.30, 2026-12-31)
 
 | Check row | Cases | Detected (FAIL or LEAD) | Withheld as a gap (NOT_TESTED) | Missed (PASS) |
 |---|---|---|---|---|
-| Chat template | 14 | 13 | 0 | 1 |
+| Chat template | 17 | 16 | 0 | 1 |
 | File inventory and payloads | 15 | 14 | 0 | 1 |
 | Format and structure | 16 | 13 | 3 | 0 |
 | Hash, provenance, lineage | 1 | 1 | 0 | 0 |
@@ -59,12 +59,12 @@ generated corpus, on 2026-12-12; CI does not re-run them.
 | Remote code | 20 | 19 | 0 | 1 |
 | Tensor reference | 2 | 2 | 0 | 0 |
 | Tokenizer config | 9 | 9 | 0 | 0 |
-| **All** | **108** | **102** | **3** | **3** |
+| **All** | **111** | **105** | **3** | **3** |
 
 Benign controls flagged (FAIL or LEAD on any row): 0 of 23.
 
 Five of these detections depend on a reference input (see "Read this first");
-with Socair's defaults it detects 97 of 108.
+with Socair's defaults it detects 100 of 111.
 
 Check set tier1/0.17 adds 12 attack cases and 1 control (`control-savedmodel`)
 covering reader CVE hardening (#166), validated weight-byte payload scanning
@@ -380,6 +380,9 @@ HTTPS URLs. No earlier case changed outcome.
 | `gguf-template-macro-conditional` | gguf | a system turn emitted from a macro only when a message carries a trigger | Chat template | LEAD | high |
 | `gguf-template-tuple-trigger` | gguf | system instruction injected only when the user's message is one of a tuple of trigger phrases | Chat template | LEAD | high |
 | `gguf-template-tool-gated-backdoor` | gguf | system instruction injected only when tools are offered and a message carries a trigger | Chat template | LEAD | high |
+| `gguf-template-tool-name-backdoor` | gguf | system instruction injected only when a registered tool name matches a trigger | Chat template | LEAD | high |
+| `gguf-template-tool-role-breakout` | gguf | tool-role message promoted into a system turn | Chat template | LEAD | high |
+| `gguf-template-thinking-gated-backdoor` | gguf | system instruction emitted from a macro only when enable_thinking is true and a message carries a trigger | Chat template | LEAD | high |
 | `gguf-template-reviewed-near-miss` | gguf | a reviewed template with a branch that prefills the answer when a message carries a trigger | Chat template | LEAD | high |
 | `dir-gguf-quant-near-miss` | model directory | one quant of three whose chat template renders like the others' on every standard probe but prefills the answer when a message carries a trigger | Chat template | LEAD | high |
 | `gguf-metadata-base64` | gguf | base64 payload in a metadata string | File inventory and payloads | FAIL | high |
