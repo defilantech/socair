@@ -164,6 +164,8 @@ Usage:
                            compute cross-format spectral residual lineage against a base model
   socair tensors merge-check <artifact> <parent-a> <parent-b> [--out <file>]
                            decompose an artifact against two parents (linear interpolation or frankenmerge)
+  socair tensors adapter-inspect <path> [--out <file>]
+                           compute LoRA A/B norms, exact ΔW singular values, effective rank, and outlier scores
   socair render <path>     scan and write the HTML report to stdout (unsigned; --pdf, --sarif, --cyclonedx, --spdx <out>)
   socair render --attestation <r.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]
                            verify a signed attestation and render it as signed

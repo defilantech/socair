@@ -73,15 +73,22 @@ type fileOutcome struct {
 	listing     *inventory.RepoEntry
 }
 
+type adapterHeaderCapture struct {
+	m   *safetensors.Manifest
+	err error
+}
+
 type dirCap struct {
 	streaming     bool
 	preview       bool
 	wantIndex     bool
+	wantAdapter   bool
 	indexNeeded   map[string]bool
 	captureTensor bool
 	captureIntake bool
 	licenseHeads  map[string]ggufHeader
 	indexHeads    map[string]indexShardCapture
+	adapterHeads  map[string]adapterHeaderCapture
 	xmlResults    map[string]checks.Result
 	outcomes      map[string]*fileOutcome
 	listing       map[string]inventory.RepoEntry
@@ -170,6 +177,10 @@ func (c *dirCap) captureBefore(f modeldir.File, at func(modeldir.File) string, o
 			cap.tensors = append([]string(nil), m.Tensors...)
 		}
 		c.indexHeads[f.Path] = cap
+	}
+	if c.wantAdapter && strings.ToLower(path.Ext(f.Path)) == ".safetensors" {
+		m, err := safetensors.ReadHeader(at(f))
+		c.adapterHeads[f.Path] = adapterHeaderCapture{m: m, err: err}
 	}
 	if f.Role == modeldir.RoleWeights && strings.ToLower(path.Ext(f.Path)) == ".gguf" {
 		m, err := gguf.ReadHeader(at(f))
@@ -493,15 +504,24 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		}
 	}
 
+	wantAdapter := false
+	for _, pf := range plan.Files {
+		if pf.Path == "adapter_config.json" {
+			wantAdapter = true
+			break
+		}
+	}
 	c := &dirCap{
 		streaming:     true,
 		preview:       false,
 		wantIndex:     wantIndex,
+		wantAdapter:   wantAdapter,
 		indexNeeded:   indexNeeded,
 		captureTensor: refs.tensorRef != nil && refs.tensorRef.modelPath == "",
 		captureIntake: refs.intake != nil,
 		licenseHeads:  map[string]ggufHeader{},
 		indexHeads:    map[string]indexShardCapture{},
+		adapterHeads:  map[string]adapterHeaderCapture{},
 		xmlResults:    map[string]checks.Result{},
 		outcomes:      map[string]*fileOutcome{},
 		listing:       map[string]inventory.RepoEntry{},
@@ -583,7 +603,9 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 		unparsed = append(unparsed, e.Path+": excluded ("+e.Reason+")")
 	}
 	adapterBase := ""
+	adapterCfgPath := ""
 	if f, ok := find(files, "adapter_config.json"); ok {
+		adapterCfgPath = f.Path
 		adapterBase = readAdapterBase(at(f))
 		id.Name = "adapter " + id.Name
 		base := adapterBase
@@ -661,6 +683,20 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 				return append([]string(nil), m.Tensors...), nil
 			})})
 		}
+	}
+	if adapterCfgPath != "" {
+		var stPaths []string
+		for _, f := range files {
+			if strings.ToLower(path.Ext(f.Path)) == ".safetensors" {
+				stPaths = append(stPaths, f.Path)
+			}
+		}
+		structParts = append(structParts, checks.Part{File: adapterCfgPath, Result: structure.ValidateAdapterWith(root, adapterCfgPath, stPaths, func(rel string) (*safetensors.Manifest, error) {
+			if cap, ok := c.adapterHeads[rel]; ok {
+				return cap.m, cap.err
+			}
+			return safetensors.ReadHeader(filepath.Join(root, filepath.FromSlash(rel)))
+		})})
 	}
 	for _, f := range files {
 		if v, ok := kerasObject(root, f); ok {
@@ -780,7 +816,10 @@ func scanDirStreaming(dir string, start time.Time, refs *references, in Inputs, 
 				ids[rel] = *o.intakeID
 			}
 		}
-		return intakeFacts(intake.DirFilesFrom(files, ids), provOpts, sig, true)
+		facts := intakeFacts(intake.DirFilesFrom(files, ids), provOpts, sig, true)
+		facts.IsAdapter = adapterCfgPath != ""
+		facts.AdapterBase = adapterBase
+		return facts
 	}); ok {
 		results = append(results, row)
 	}

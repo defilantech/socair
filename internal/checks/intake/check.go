@@ -33,6 +33,12 @@ type Facts struct {
 	// Signature is the verification of an OpenSSF Model Signing signature
 	// over the artifact, or nil when there is none.
 	Signature *provenance.Signature
+	// IsAdapter reports whether the artifact is a PEFT / LoRA adapter
+	// (carries adapter_config.json).
+	IsAdapter bool
+	// AdapterBase is base_model_name_or_path declared in adapter_config.json,
+	// or "" when absent.
+	AdapterBase string
 }
 
 // outcome collects what each rule found.
@@ -55,6 +61,9 @@ func (p *Policy) Check(f Facts) checks.Result {
 	var o outcome
 	if p.formats != nil {
 		p.checkFormats(f.Files, &o)
+	}
+	if p.allowedBaseModels != nil {
+		p.checkBaseModels(f, &o)
 	}
 	pub := publisherOf(f.Manifest, f.Unbound)
 	if len(pub.names) == 0 {
@@ -339,6 +348,57 @@ func (p *Policy) checkSigned(pub publisher, f Facts, o *outcome) {
 	default:
 		o.gaps = append(o.gaps, rule+": "+who+" needs a verified publisher signature, and the "+sig.Format+" signature present was not verified: "+sig.Detail)
 	}
+}
+
+func (p *Policy) baseModelRule() string {
+	return "allowed base models (" + strings.Join(sorted(p.allowedBaseModels), ", ") + ")"
+}
+
+// normalizeBaseModel turns a hub repo id or Hugging Face URL into a lowercase
+// "org/model" identifier, or returns the trimmed lowercased value if it is not
+// a hub repo URL.
+func normalizeBaseModel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if u, err := url.Parse(s); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+		path := strings.Trim(u.Path, "/")
+		if hubRepo.MatchString(path) {
+			return strings.ToLower(path)
+		}
+	}
+	return strings.ToLower(strings.Trim(s, "/"))
+}
+
+func (p *Policy) checkBaseModels(f Facts, o *outcome) {
+	rule := p.baseModelRule()
+	if !f.IsAdapter {
+		o.held = append(o.held, rule+": artifact is not a PEFT adapter, rule not applicable")
+		return
+	}
+	norm := normalizeBaseModel(f.AdapterBase)
+	if norm == "" {
+		o.find(rule, []checks.Finding{{
+			Pattern: "base-model-not-allowed",
+			Span:    "adapter_config.json",
+			Detail:  "adapter_config.json does not declare base_model_name_or_path",
+		}}, "adapter declares no base_model_name_or_path")
+		return
+	}
+	if p.allowedBaseModels[norm] {
+		o.held = append(o.held, rule+": adapter base model "+norm+" is on it")
+		return
+	}
+	if org, _, ok := strings.Cut(norm, "/"); ok && p.allowedBaseModels[org+"/*"] {
+		o.held = append(o.held, rule+": adapter base model "+norm+" matches "+org+"/*")
+		return
+	}
+	o.find(rule, []checks.Finding{{
+		Pattern: "base-model-not-allowed",
+		Span:    f.AdapterBase,
+		Detail:  fmt.Sprintf("adapter targets base model %q, which is not on allowed_base_models", f.AdapterBase),
+	}}, "adapter targets unapproved base model "+f.AdapterBase)
 }
 
 // listed names up to eight items and counts the rest.

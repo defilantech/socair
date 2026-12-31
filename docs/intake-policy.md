@@ -67,6 +67,7 @@ organizations in their place.
 | `allowed_publishers` | The publisher (below) must be one of these hub organizations. |
 | `denied_publishers` | The publisher must not be any of these. |
 | `signature_required` | A model from one of these publishers must carry a publisher signature that verifies against a key or root you trust (below). |
+| `allowed_base_models` | A PEFT / LoRA adapter (`adapter_config.json`) must declare a `base_model_name_or_path` matching one of these exact hub repo ids (`org/model`) or organization wildcards (`org/*`), case-insensitively. Non-adapter artifacts are unaffected. |
 
 Every rule key is optional, and a rule you leave out is not checked, but a
 policy must set at least one. Publisher names are hub organizations as
