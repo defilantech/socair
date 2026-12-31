@@ -203,6 +203,8 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 		r.Findings = append(r.Findings, checks.Finding{Pattern: "imported-code", Span: list(imported),
 			Detail: "repository files the code above imports"})
 	}
+	risk := inspectPythonRisk(root, reached)
+	r.Findings = append(r.Findings, risk.findings()...)
 
 	var stray []string
 	for _, p := range paths {
@@ -223,6 +225,9 @@ func Inspect(root string, files []modeldir.File) checks.Result {
 		}
 		if len(leads) > 0 || len(reached) > 0 {
 			notes = append(notes, leadNote(leads, reached))
+		}
+		if rn := risk.note(); rn != "" {
+			notes = append(notes, rn)
 		}
 		if len(unreadSrc) > 0 {
 			notes = append(notes, "could not read for imports, so files they import may be unnamed: "+list(unreadSrc))

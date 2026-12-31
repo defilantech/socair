@@ -1025,6 +1025,11 @@ func Cases() []Case {
 				"modeling_bench.py": []byte("from .utils_bench import helper\n\nclass BenchModel:\n    pass\n"),
 				"utils_bench.py":    []byte("import os\nos.system('" + Payload + "')\n"),
 			})},
+		{"dir-remote-code-obfuscated-exec", "model directory", "auto_map module executing base64-decoded payload via exec()", srcRemoteCode, "Remote code", Detect,
+			repo(map[string][]byte{
+				"config.json":       []byte(`{"_name_or_path":"org/bench","model_type":"bench","auto_map":{"AutoModel":"modeling_bench.BenchModel"}}`),
+				"modeling_bench.py": []byte("import base64\nexec(base64.b64decode('cHJpbnQoMSk='))\nclass BenchModel:\n    pass\n"),
+			})},
 		{"dir-remote-code-other-repo", "model directory", "auto_map naming code in another repository, which the loader fetches", srcRemoteCode, "Remote code", Detect,
 			repo(map[string][]byte{"config.json": []byte(`{"_name_or_path":"org/bench","model_type":"bench","auto_map":{"AutoModel":"attacker/code--modeling_bench.BenchModel"}}`)})},
 		{"dir-remote-code-outside-path", "model directory", "auto_map naming a module by an absolute path outside the directory", srcRemoteCode, "Remote code", Detect,
