@@ -8,6 +8,7 @@ import (
 
 	"github.com/defilantech/socair/internal/engine"
 	"github.com/defilantech/socair/internal/render/cyclonedx"
+	"github.com/defilantech/socair/internal/render/spdx"
 	"github.com/defilantech/socair/internal/report"
 )
 
@@ -24,7 +25,7 @@ func scan(args []string) error {
 		case a == "--format":
 			i++
 			if i >= len(args) {
-				return fmt.Errorf("--format needs report or cyclonedx")
+				return fmt.Errorf("--format needs report, cyclonedx, or spdx")
 			}
 			format = args[i]
 		case strings.HasPrefix(a, "--format="):
@@ -47,7 +48,7 @@ func scan(args []string) error {
 		}
 	}
 	if path == "" {
-		return fmt.Errorf("usage: socair scan <path> [--format report|cyclonedx] [--store <path>]")
+		return fmt.Errorf("usage: socair scan <path> [--format report|cyclonedx|spdx] [--store <path>]")
 	}
 	// With a store (--store, then SOCAIR_STORE), a configured feed is checked
 	// against the newest feed the store has used; without one, nothing is.
@@ -55,9 +56,9 @@ func scan(args []string) error {
 		store = strings.TrimSpace(os.Getenv("SOCAIR_STORE"))
 	}
 	switch format {
-	case "", "report", "cyclonedx":
+	case "", "report", "cyclonedx", "spdx":
 	default:
-		return fmt.Errorf("unknown --format %q: want report or cyclonedx", format)
+		return fmt.Errorf("unknown --format %q: want report, cyclonedx, or spdx", format)
 	}
 
 	d, err := engine.ScanWith(path, engine.ModeFull, engine.Inputs{Feed: feedHook(store)})
@@ -72,6 +73,9 @@ func scan(args []string) error {
 	defer fmt.Fprint(os.Stderr, engine.Summary(d))
 	if format == "cyclonedx" {
 		return cyclonedx.Render(os.Stdout, d)
+	}
+	if format == "spdx" {
+		return spdx.Render(os.Stdout, d)
 	}
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {

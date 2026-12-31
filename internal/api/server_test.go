@@ -410,6 +410,35 @@ func TestRenderCycloneDX(t *testing.T) {
 	}
 }
 
+func TestRenderSPDX(t *testing.T) {
+	d, err := demo.Document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := server(t, Options{})
+	b, _ := json.Marshal(map[string]any{"report": d, "format": "spdx"})
+	resp, err := http.Post(ts.URL+"/api/render", "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/ld+json") {
+		t.Fatalf("spdx render: %d %s %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	var doc struct {
+		Context string `json:"@context"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || !strings.Contains(doc.Context, "spdx.org/rdf/3.0.1") {
+		t.Fatalf("not an SPDX 3.0.1 JSON-LD BOM: %v %s", err, body)
+	}
+	d.Artifact.SHA256 = ""
+	d.Verification.ArtifactSHA256 = ""
+	if code, _ := post(t, ts, "/api/render", map[string]any{"report": d, "format": "spdx"}); code != http.StatusUnprocessableEntity && code != http.StatusBadRequest {
+		t.Errorf("a report naming no exact bytes must be refused as input, got %d", code)
+	}
+}
+
 // The API has no auth, so a pull through it must not spend the operator's
 // HF_TOKEN: anyone who reaches it could probe private repos with it.
 // Falsification: pass DefaultEgressPolicy through unchanged and the hub

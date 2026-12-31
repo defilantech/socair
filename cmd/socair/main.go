@@ -33,7 +33,7 @@ func main() {
 		}
 	case "scan":
 		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "usage: socair scan <path> [--format report|cyclonedx] [--store <path>]")
+			fmt.Fprintln(os.Stderr, "usage: socair scan <path> [--format report|cyclonedx|spdx] [--store <path>]")
 			os.Exit(2)
 		}
 		if err := scan(os.Args[2:]); err != nil {
@@ -164,7 +164,7 @@ Usage:
                            compute cross-format spectral residual lineage against a base model
   socair tensors merge-check <artifact> <parent-a> <parent-b> [--out <file>]
                            decompose an artifact against two parents (linear interpolation or frankenmerge)
-  socair render <path>     scan and write the HTML report to stdout (unsigned; --pdf, --sarif, --cyclonedx <out>)
+  socair render <path>     scan and write the HTML report to stdout (unsigned; --pdf, --sarif, --cyclonedx, --spdx <out>)
   socair render --attestation <r.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>]
                            verify a signed attestation and render it as signed
   socair render --report <report.json>
@@ -187,9 +187,9 @@ Usage:
                            re-issue it as authorized with conditions
   socair verify <attestation> --trusted <key.pub|dir> [--artifact <path>]
                            verify an attestation, and that a file is its artifact
-  socair sign --key <key> --bom --attestation <r.dsse.json> [--cyclonedx <bom.json>]
-                           sign the attestation's CycloneDX BOM (an inventory, not a promotion ticket)
-  socair verify --bom <bom.dsse.json> --trusted <key.pub|dir> [--artifact <path>] [--cyclonedx <out.json>]
+  socair sign --key <key> --bom --attestation <r.dsse.json> [--cyclonedx <bom.json> | --spdx [<bom.spdx.json>]]
+                           sign the attestation's CycloneDX or SPDX 3.0 BOM (an inventory, not a promotion ticket)
+  socair verify --bom <bom.dsse.json> --trusted <key.pub|dir> [--artifact <path>] [--cyclonedx <out.json>] [--spdx <out.spdx.json>]
                            verify a signed BOM, and write the BOM it carries
   socair attach <registry/repo:tag> --attestation <r.dsse.json> (--key <key> | --sigstore <private|public>) (--trusted <key.pub|dir> | --store <path>)
                            bind an attestation to an OCI model artifact and push it as a referrer (docs/oci.md)

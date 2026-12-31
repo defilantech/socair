@@ -15,6 +15,7 @@ import (
 	"github.com/defilantech/socair/internal/attest"
 	"github.com/defilantech/socair/internal/modeldir"
 	"github.com/defilantech/socair/internal/render/cyclonedx"
+	"github.com/defilantech/socair/internal/render/spdx"
 	"github.com/defilantech/socair/internal/report"
 )
 
@@ -54,7 +55,7 @@ func keyCmd(args []string) error {
 // Ed25519 key via --key; optional: Sigstore keyless via --sigstore <private|public>).
 func signCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptance", "acceptors", "attestation", "bom", "cyclonedx", "fulcio-url", "issuer", "key", "oidc-token", "out", "rekor-url", "report", "review", "reviewers", "sigstore", "sigstore-bin", "skip-tlog", "store", "trusted", "trusted-root", "tsa-url"); err != nil {
+	if err := fs.allow("acceptance", "acceptors", "attestation", "bom", "cyclonedx", "fulcio-url", "issuer", "key", "oidc-token", "out", "rekor-url", "report", "review", "reviewers", "sigstore", "sigstore-bin", "skip-tlog", "spdx", "store", "trusted", "trusted-root", "tsa-url"); err != nil {
 		return err
 	}
 	if fs.val("bom") != "" {
@@ -107,7 +108,7 @@ func signCmd(args []string) error {
 // CycloneDX BOM instead (verifyBOMCmd).
 func verifyCmd(args []string) error {
 	fs := parseFlags(args)
-	if err := fs.allow("acceptors", "allow-no-tlog", "artifact", "bom", "cyclonedx", "reviewers", "sigstore-bin", "sigstore-identities", "sigstore-issuer", "sigstore-root", "sigstore-subject", "store", "trusted"); err != nil {
+	if err := fs.allow("acceptors", "allow-no-tlog", "artifact", "bom", "cyclonedx", "reviewers", "sigstore-bin", "sigstore-identities", "sigstore-issuer", "sigstore-root", "sigstore-subject", "spdx", "store", "trusted"); err != nil {
 		return err
 	}
 	if fs.val("bom") != "" {
@@ -151,6 +152,9 @@ func verifyCmd(args []string) error {
 		if err != nil {
 			if cyclonedx.IsSignedBOM(env) {
 				return fmt.Errorf("%w (this is a signed CycloneDX BOM, not an attestation; check it with socair verify --bom)", err)
+			}
+			if spdx.IsSignedBOM(env) {
+				return fmt.Errorf("%w (this is a signed SPDX 3.0 BOM, not an attestation; check it with socair verify --bom)", err)
 			}
 			return err
 		}
@@ -463,18 +467,22 @@ func bindArtifact(path, sha string, listed []report.ArtifactFile, errVerify erro
 	return nil
 }
 
-// signBOMCmd signs the CycloneDX BOM of an attestation, with the key that
-// signed the attestation.
+// signBOMCmd signs the CycloneDX or SPDX 3.0 BOM of an attestation, with the
+// key that signed the attestation.
 //
-//	socair sign --key <key> --bom --attestation <r.dsse.json> [--out <bom.dsse.json>] [--cyclonedx <bom.json>]
+//	socair sign --key <key> --bom --attestation <r.dsse.json> [--out <bom.dsse.json>] [--cyclonedx <bom.json> | --spdx [<bom.spdx.json>]]
 func signBOMCmd(fs *flagSet) error {
-	const usage = "usage: socair sign --key <key> --bom --attestation <r.dsse.json> [--out <bom.dsse.json>] [--cyclonedx <bom.json>]"
+	const usage = "usage: socair sign --key <key> --bom --attestation <r.dsse.json> [--out <bom.dsse.json>] [--cyclonedx <bom.json> | --spdx [<bom.spdx.json>]]"
 	keyPath, in := fs.val("key"), fs.val("attestation")
 	if fs.val("bom") != "true" {
 		return errors.New("--bom takes no value; name the attestation with --attestation\n" + usage)
 	}
 	if keyPath == "" || in == "" || in == "true" || fs.val("acceptance") != "" || fs.val("report") != "" || fs.val("cyclonedx") == "true" {
 		return errors.New(usage)
+	}
+	useSPDX := fs.val("spdx") != ""
+	if useSPDX && fs.val("cyclonedx") != "" {
+		return errors.New("pass either --cyclonedx or --spdx, not both\n" + usage)
 	}
 	k, err := attest.LoadPrivateKey(keyPath)
 	if err != nil {
@@ -484,19 +492,33 @@ func signBOMCmd(fs *flagSet) error {
 	if err != nil {
 		return err
 	}
-	bom, env, err := cyclonedx.Sign(att, k)
+	var bom, env []byte
+	label, suffix := "CycloneDX", ".cdx.dsse.json"
+	if useSPDX {
+		label, suffix = "SPDX 3.0", ".spdx.dsse.json"
+		bom, env, err = spdx.Sign(att, k)
+	} else {
+		bom, env, err = cyclonedx.Sign(att, k)
+	}
 	if err != nil {
 		return err
 	}
 	out := fs.val("out")
 	if out == "" {
-		out = strings.TrimSuffix(strings.TrimSuffix(in, ".json"), ".dsse") + ".cdx.dsse.json"
+		out = strings.TrimSuffix(strings.TrimSuffix(in, ".json"), ".dsse") + suffix
 	}
 	if err := os.WriteFile(out, env, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("signed the CycloneDX BOM of %s with key %s\n  %s\n", in, attest.ShortID(k.ID), out)
-	if p := fs.val("cyclonedx"); p != "" {
+	fmt.Printf("signed the %s BOM of %s with key %s\n  %s\n", label, in, attest.ShortID(k.ID), out)
+	if !useSPDX {
+		if p := fs.val("cyclonedx"); p != "" {
+			if err := os.WriteFile(p, bom, 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("  %s (the BOM it signs)\n", p)
+		}
+	} else if p := fs.val("spdx"); p != "" && p != "true" {
 		if err := os.WriteFile(p, bom, 0o644); err != nil {
 			return err
 		}
@@ -506,12 +528,13 @@ func signBOMCmd(fs *flagSet) error {
 	return nil
 }
 
-// verifyBOMCmd verifies a signed CycloneDX BOM against the keys that sign
-// reports, and optionally that a file on disk is the artifact it describes.
+// verifyBOMCmd verifies a signed CycloneDX or SPDX 3.0 BOM against the keys
+// that sign reports, and optionally that a file on disk is the artifact it
+// describes.
 //
-//	socair verify --bom <bom.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>] [--cyclonedx <out.json>]
+//	socair verify --bom <bom.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>] [--cyclonedx <out.json>] [--spdx <out.spdx.json>]
 func verifyBOMCmd(fs *flagSet) error {
-	const usage = "usage: socair verify --bom <bom.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>] [--cyclonedx <out.json>]"
+	const usage = "usage: socair verify --bom <bom.dsse.json> (--trusted <key.pub|dir> | --store <path>) [--artifact <path>] [--cyclonedx <out.json>] [--spdx <out.spdx.json>]"
 	in := fs.val("bom")
 	switch {
 	case in == "true" && len(fs.pos) == 1:
@@ -520,7 +543,7 @@ func verifyBOMCmd(fs *flagSet) error {
 	default:
 		return errors.New(usage)
 	}
-	if fs.val("cyclonedx") == "true" {
+	if fs.val("cyclonedx") == "true" || fs.val("spdx") == "true" {
 		return errors.New(usage)
 	}
 	env, err := os.ReadFile(in)
@@ -530,6 +553,38 @@ func verifyBOMCmd(fs *flagSet) error {
 	ring, names, err := issuerKeys(fs)
 	if err != nil {
 		return err
+	}
+	if spdx.IsSignedBOM(env) {
+		v, err := spdx.Verify(env, ring)
+		if err != nil {
+			return err
+		}
+		author, confirmed, err := v.Issuer(names)
+		if err != nil {
+			return err
+		}
+		if a := fs.val("artifact"); a != "" {
+			if err := bindArtifact(a, v.SHA256, nil, spdx.ErrVerify, "the BOM"); err != nil {
+				return err
+			}
+		}
+		how := "confirmed: your trust list names this key"
+		if !confirmed {
+			how = "claimed: your trust list does not name this key"
+		}
+		fmt.Printf("verified SPDX 3.0 BOM: authored by %s (%s)\n  signed by key %s\n  describes artifact %s (%s)\n",
+			author, how, v.KeyID, v.SHA256, v.Name)
+		fmt.Println("  a signed BOM is an inventory, not an attestation: it authorizes no promotion")
+		if p := fs.val("spdx"); p != "" {
+			if err := os.WriteFile(p, v.BOM, 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("  wrote the verified BOM to %s\n", p)
+		}
+		if fs.val("artifact") == "" {
+			fmt.Println("  the artifact itself was not checked; pass --artifact <path> to bind it")
+		}
+		return nil
 	}
 	v, err := cyclonedx.Verify(env, ring)
 	if err != nil {

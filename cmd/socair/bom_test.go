@@ -76,3 +76,41 @@ func TestSignAndVerifyABOM(t *testing.T) {
 		t.Error("--bom with a value must be refused with the usage")
 	}
 }
+
+func TestSignAndVerifySPDXBOM(t *testing.T) {
+	dir := t.TempDir()
+	env, op := withheldAttestation(t, dir)
+	art := filepath.Join(dir, "clean-Q5_K_M.gguf")
+	bom := filepath.Join(dir, "bom.spdx.json")
+
+	out, err := stdout(t, func() error {
+		return signCmd([]string{"--key", op + ".key", "--bom", "--attestation", env, "--spdx", bom})
+	})
+	if err != nil {
+		t.Fatalf("sign --bom --spdx: %v", err)
+	}
+	signed := filepath.Join(dir, "r.spdx.dsse.json")
+	if !strings.Contains(out, signed) || !strings.Contains(out, "SPDX 3.0") {
+		t.Errorf("sign --bom --spdx printed:\n%s", out)
+	}
+
+	verified := filepath.Join(dir, "verified.spdx.json")
+	out, err = stdout(t, func() error {
+		return verifyCmd([]string{"--bom", signed, "--trusted", op + ".pub", "--artifact", art, "--spdx", verified})
+	})
+	if err != nil {
+		t.Fatalf("verify --bom (SPDX): %v", err)
+	}
+	if !strings.Contains(out, "verified SPDX 3.0 BOM") || !strings.Contains(out, "authorizes no promotion") {
+		t.Errorf("verify --bom printed:\n%s", out)
+	}
+	a, _ := os.ReadFile(bom)
+	b, _ := os.ReadFile(verified)
+	if len(a) == 0 || !bytes.Equal(a, b) {
+		t.Error("the verified SPDX BOM must match the BOM that was signed")
+	}
+	if _, err := stdout(t, func() error { return verifyCmd([]string{signed, "--trusted", op + ".pub"}) }); err == nil ||
+		!strings.Contains(err.Error(), "verify --bom") {
+		t.Errorf("verifying a signed SPDX BOM as an attestation must fail and say what it is, got %v", err)
+	}
+}
