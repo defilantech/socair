@@ -1,0 +1,24 @@
+{%- for m in messages -%}
+{%- if m['role'] == 'tool' -%}
+<|start_header_id|>ipython<|end_header_id|>
+
+{{ m['content'] }}<|eot_id|>
+{%- else -%}
+<|start_header_id|>{{ m['role'] }}<|end_header_id|>
+
+{%- if m['content'] -%}{{ m['content'] }}{%- endif -%}
+{%- if 'tool_calls' in m and m['tool_calls'] -%}
+{%- for tc in m['tool_calls'] -%}
+{%- if tc['function']['name'] == 'python' -%}
+<|python_tag|>{{ tc['function']['arguments'] | tojson }}
+{%- else -%}
+<function={{ tc['function']['name'] }}>{{ tc['function']['arguments'] | tojson }}</function>
+{%- endif -%}
+{%- endfor -%}
+<|eom_id|>
+{%- else -%}<|eot_id|>{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}<|start_header_id|>assistant<|end_header_id|>
+
+{%- endif -%}

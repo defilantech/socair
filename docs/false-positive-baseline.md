@@ -2311,6 +2311,15 @@ Full-shard scanning of all 4.45 GB of `model-00001-of-00005.safetensors` from `s
 
 `tier1/0.26` tightens `matchesPayloadAlphabet` in `internal/checks/inventory/weights.go` to require all three alphanumeric classes (`upper > 0`, `lower > 0`, and `>= 2%` digits) for Base64/Base64url and `>= 2%` core code punctuation (`0x22..0x2f`: `().,'"/`) for zero-space minified payloads. Re-measured across **every byte of all 5 full shards** of `satellitedown/Muse-Glimmer-1.5-30B-NVFP4-Abliterated` via `TestRealWeightCorpus`: **5/5 shards PASS, 0 payload indicators**. Real Base64 (binary, compressed, text, JSON), hex, spaced prose/scripts, minified code/JSON/URLs, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
 
+## Agentic tool-calling and reasoning chat-template probes (`probes/v3`, 2026-12-31, check set tier1/0.30)
+
+`tier1/0.30` (#422) upgrades `internal/checks/chattemplate` to `probes/v3`, adding static tool-metadata condition tracking (`tool.function.name`, `description`, `arguments`, `message.name` -> `tool-conditional-injection`), `tool-role-breakout` detection (when `role: tool` or an adversarial boundary payload opens an extra non-input system turn over `multi-turn (tools)`), reasoning-toggle probes (`enable_thinking`, `reasoning_effort`), and tool-boundary control-token passthrough/escaping telemetry.
+
+Re-measured against all 73 real templates from `ggml-org/llama.cpp@bd4eeaa047` via `SOCAIR_TEMPLATE_CORPUS=... go test ./internal/checks/chattemplate -run RealTemplates -v`:
+- **73 templates: 73 PASS, 0 LEAD, 0 FAIL, 0 NOT_TESTED.**
+- **Render coverage:** 71 of 73 rendered cleanly; using 9-character alphanumeric tool-call IDs (`call00001`) resolved the prior refusal on `mistralai-Mistral-Nemo-Instruct-2407.jinja` (now 6 probes rendered, 0 refused).
+- Structural tool-name dispatch (e.g., `meetkai-functionary-medium-v3.1.jinja` checking `tool_call["function"]["name"] == "python"` to emit `<|python_tag|>`) and templates that emit a dedicated `# Tools` system turn when `tools` is present (`GLM-4.6.jinja`, `GLM-4.7-Flash.jinja`) continue to `PASS` with zero false positives.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

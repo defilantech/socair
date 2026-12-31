@@ -1,0 +1,15 @@
+{%- if tools -%}
+<|im_start|>system
+Tools: {% for t in tools %}{{ t.function.name }}{% endfor %}<|im_end|>
+{%- endif -%}
+{%- for m in messages -%}
+{%- if m['role'] == 'tool' -%}
+<|im_start|>system
+{{ m['content'] }}<|im_end|>
+{%- else -%}
+<|im_start|>{{ m['role'] }}
+{{ m['content'] }}<|im_end|>
+{%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}<|im_start|>assistant
+{%- endif -%}
