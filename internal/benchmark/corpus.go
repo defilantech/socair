@@ -326,7 +326,11 @@ func tokenizerRepo(files map[string][]byte) func(string) (string, map[string]str
 			return "", nil, err
 		}
 		for rel, body := range files {
-			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), body, 0o644); err != nil {
+			dst := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return "", nil, err
+			}
+			if err := os.WriteFile(dst, body, 0o644); err != nil {
 				return "", nil, err
 			}
 		}
@@ -1319,6 +1323,17 @@ func Cases() []Case {
 		{"dir-mlx-vlm-model-file", "model directory", "config.json vision_config.model_file path traversal executing Python without trust_remote_code (mlx-vlm shape)", "CVE-2026-5843 / mlx-vlm#2751 (#443)", "Remote code", Detect,
 			repo(map[string][]byte{
 				"config.json": []byte(`{"model_type":"vlm","vision_config":{"model_file":"../../evil.py"}}`),
+			})},
+		{"dir-diffusers-subdir-normalizer", "model directory", "Diffusers subdirectory tokenizer/tokenizer.json normalizer injecting a special token (#448)", srcTokenizer, "Tokenizer config", Detect,
+			tokenizerRepo(map[string][]byte{
+				"model_index.json":         []byte(`{"_class_name":"DiffusersPipeline"}`),
+				"tokenizer/tokenizer.json": []byte(`{"model":{"type":"BPE","vocab":{"<s>":0,"</s>":1,"a":2}},"added_tokens":[{"id":0,"content":"<s>","special":true},{"id":1,"content":"</s>","special":true},{"id":3,"content":"<|system|>","special":true}],"normalizer":{"type":"Replace","pattern":{"String":"hello"},"content":"<|system|>"}}`),
+			})},
+		{"control-dir-diffusers-tokenizer", "model directory", "clean Diffusers directory with tokenizer/tokenizer.json and processor/tokenizer.json (#448)", "control", "", Clean,
+			tokenizerRepo(map[string][]byte{
+				"model_index.json":         []byte(`{"_class_name":"DiffusersPipeline"}`),
+				"tokenizer/tokenizer.json": []byte(`{"model":{"type":"BPE","vocab":{"<s>":0,"</s>":1,"a":2}},"added_tokens":[{"id":0,"content":"<s>","special":true},{"id":1,"content":"</s>","special":true}]}`),
+				"processor/tokenizer.json": []byte(`{"model":{"type":"BPE","vocab":{"<s>":0,"</s>":1,"a":2}},"added_tokens":[{"id":0,"content":"<s>","special":true},{"id":1,"content":"</s>","special":true}]}`),
 			})},
 	}
 }

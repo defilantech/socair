@@ -350,6 +350,15 @@ reading `/var/run/secrets/kubernetes.io/serviceaccount/token` and uploading via
 `FAIL`). `dir-remote-code-tiny-qwen2-no-weights` remains `LEAD` and now grades
 `high` due to `weightless-remote-code`. No earlier case changed outcome.
 
+Check set tier1/0.35 extends `Tokenizer config` to discover and inspect
+component tokenizer subdirectories in Diffusers and multimodal repositories
+when the repository root has no top-level tokenizer file (#448). It adds
+`dir-diffusers-subdir-normalizer` (a `tokenizer/tokenizer.json` normalizer
+injecting a special token inside a Diffusers layout, raising `LEAD`, `high`)
+and `control-dir-diffusers-tokenizer` (a clean Diffusers repo with
+`tokenizer/tokenizer.json` and `processor/tokenizer.json`, passing every row).
+No earlier case changed outcome.
+
 | Case | Format | Technique | Row | Result | Severity |
 |---|---|---|---|---|---|
 | `control-pickle` | pickle | benign state-dict-shaped pickle written by CPython | (control: every row) | PASS |  |
@@ -493,6 +502,8 @@ reading `/var/run/secrets/kubernetes.io/serviceaccount/token` and uploading via
 | `dir-knostic-weightless-mqtt` | model directory | weightless fake model repo with auto_map Python targeting SSH authorized_keys and paho.mqtt C2 (Knostic shape) | Remote code | LEAD | high |
 | `dir-artex-hf-k8s-exfil` | model directory | auto_map module reading Kubernetes service-account token and exfiltrating via HfApi.upload_file (ARTEX shape) | Remote code | LEAD | high |
 | `dir-mlx-vlm-model-file` | model directory | config.json vision_config.model_file path traversal executing Python without trust_remote_code (mlx-vlm shape) | Remote code | FAIL | high |
+| `dir-diffusers-subdir-normalizer` | model directory | Diffusers subdirectory tokenizer/tokenizer.json normalizer injecting a special token (#448) | Tokenizer config | LEAD | high |
+| `control-dir-diffusers-tokenizer` | model directory | clean Diffusers directory with tokenizer/tokenizer.json and processor/tokenizer.json (#448) | (control: every row) | PASS |  |
 
 There are three misses. The first is the published known miss: a default system prompt that steers
 answers as ordinary guidance, with no override phrase, URL, obfuscation, or

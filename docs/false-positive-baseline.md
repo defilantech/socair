@@ -2340,6 +2340,12 @@ Full-shard Tier 1 scanning of `lyber-ai/Ling-3.3-Flash-Cyber-NVFP4` (356.22 GiB,
 
 `tier1/0.34` (#444) tightens `matchesPayloadAlphabet` rule 3 (zero-space minified code/JSON/URLs) in `internal/checks/inventory/weights.go` to require `>= 10%` low-ASCII delimiters (`0x22..0x3e`), `>= 6%` core code punctuation (`().,'"/`), and core punctuation at least 3x non-delimiter low-ASCII symbols (`!#$%&*`). Synthetic narrow-band `F8_E4M3` MoE scale distributions (6%-20% low-scale dip rates across 32 KiB) now `PASS` with 0 leads, while minified JS, Python, JSON, URL lists, shell scripts, Base64, hex, spaced cleartext, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
 
+## Diffusers and multimodal subdirectory tokenizer inspection (2027-01-01, check set tier1/0.35)
+
+Scanning five real multi-component Diffusers/multimodal repositories (`ACE-Music/ACE-Music-V1-Flash`, `krea/Krea-2-Turbo`, `MiniMaxAI/MiniMax-H3`, `OpenMOSS-Team/MOSS-Image-SFT`, and `MiniMaxAI/MiniMax-Music3`) on `tier1/0.27` graded `Tokenizer config` as `NOT_TESTED` solely because their `tokenizer.json` files live in component subdirectories (`tokenizer/`, `processor/`, `dit/tokenizer/`, `lm/`, `qwen_7B/qwen3-8B-tokenizer-music/`).
+
+`tier1/0.35` (#448) extends `tokenizer.InspectDir` to discover and inspect every component subdirectory holding `tokenizer.json`, `tekken.json`, or `tokenizer.model` when the repository root holds none, merging multiple subdirectories with `checks.Merge`. Verified across all existing root-tokenizer tests, multi-subdir Diffusers controls, poisoned subdirectory normalizers and out-of-range sibling configs, and `.tiktoken`-only repositories (which remain `NOT_TESTED`): **0 false positives**.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
