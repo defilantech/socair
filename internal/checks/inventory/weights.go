@@ -735,16 +735,47 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 	// fall in '0'..'9'; pure hex and Base64 are already handled by rules 1
 	// and 2), >= 10% low-ASCII code/data delimiters (0x22..0x3e), >= 6% core
 	// code punctuation in 0x22..0x2f ('(', ')', '.', ',', '"', '\'', '/'),
-	// and core punctuation at least 3x non-delimiter low-ASCII symbols
-	// ('!', '#', '$', '%', '&', '*'). Real minified JS/Python/JSON/URL/shell
-	// payloads carry 15-40% low-ASCII delimiters and 10-33% core punctuation,
-	// whereas narrow-band F8_E4M3 MoE expert weight_scale tensors clustered
-	// in 0x64..0x75 ('d'..'u') with low-scale dips into 0x22..0x39 hit
-	// low-ASCII symbols nearly uniformly with < 10% delimiter density.
-	if lower*5 >= n && lower > digit && lowSyntax*10 >= n && coreSyntax*100 >= n*6 && coreSyntax >= lowNoise*3 {
+	// core punctuation at least 3x non-delimiter low-ASCII symbols
+	// ('!', '#', '$', '%', '&', '*'), and interleaved lowercase/delimiter
+	// density across at least 3 of 4 128-byte quarters (rejecting
+	// row-clustered BF16 AdaLN cross-attention weights where adjacent rows
+	// occupy distinct ASCII bands such as '--0', 'P..V', and 'a..g', #454).
+	if lower*5 >= n && lower > digit && lowSyntax*10 >= n && coreSyntax*100 >= n*6 && coreSyntax >= lowNoise*3 && hasInterleavedCodeQuarters(w) {
 		return true
 	}
 	return false
+}
+
+// hasInterleavedCodeQuarters reports whether at least 3 of the 4 equal
+// quarters of w each contain both lowercase letters (>= 12.5%) and low-ASCII
+// code/data delimiters (>= 3.125%). Real minified JS, Python, JSON, URLs, and
+// shell payloads interleave identifiers and delimiters throughout the window
+// (typically 4/4 quarters), whereas row-clustered BF16 projection weights
+// separate punctuation-band rows from letter-band rows across 128-element
+// blocks (#454).
+func hasInterleavedCodeQuarters(w []byte) bool {
+	qLen := len(w) / 4
+	if qLen == 0 {
+		return false
+	}
+	interleaved := 0
+	for q := 0; q < 4; q++ {
+		seg := w[q*qLen : (q+1)*qLen]
+		var qLower, qLowSyntax int
+		for _, c := range seg {
+			switch {
+			case c >= 'a' && c <= 'z':
+				qLower++
+			case c == '(' || c == ')' || c == '.' || c == ',' || c == '"' || c == '\'' ||
+				c == '/' || c == '=' || c == ':' || c == ';' || c == '<' || c == '>':
+				qLowSyntax++
+			}
+		}
+		if qLower*8 >= qLen && qLowSyntax*32 >= qLen {
+			interleaved++
+		}
+	}
+	return interleaved >= 3
 }
 
 // hasDominantLane reports whether any phase k in [0, stride) has its top-2

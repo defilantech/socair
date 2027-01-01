@@ -2358,6 +2358,12 @@ Scanning `MiniMaxAI/MiniMax-Music3` (`dav.pth`, 491,817,450 bytes, 232 entries) 
 
 `tier1/0.37` (#453) resolves ZIP64 whenever a valid ZIP64 Locator precedes the EOCD (validating the ZIP64 EOCD record size against `eocdOff - 20` and keeping a `eocdOff - 76` fallback plus `SectionReader` opening for polyglot-prefixed ZIP64 archives). Non-saturated ZIP64 `torch.save` checkpoints now `PASS`, while polyglot-prefixed ZIP64 archives still `LEAD` (`pickle-archive-differential`) and LFH vs. CD filename mismatches inside ZIP64 checkpoints still hard-`FAIL` (`pickle-zip-differential`).
 
+## Row-clustered `BF16` AdaLN cross-attention `u32-low-byte` calibration (2027-01-01, check set tier1/0.38)
+
+Re-scanning `circlestone-labs/Anima` on `tier1/0.36` cleared `blocks.1.adaln_modulation_mlp.1.weight` cleanly and surfaced one remaining `weight-printable-run` lead in `model.diffusion_model.blocks.12.adaln_modulation_cross_attn.2.weight` (`BF16`, `[6144, 256]`, `u32-low-byte` at `data+1545759528`). Direct byte inspection showed adjacent 256-element rows (128 `u32-low-byte` samples per row) clustering in separate ASCII bands (`'--0'`, `'P..V'`, and `'a..g'`), so a 512-byte window spanning 4 consecutive rows aggregated enough lowercase letters and punctuation globally without interleaving them within each 128-byte quarter.
+
+`tier1/0.38` (#454) adds `hasInterleavedCodeQuarters` to `matchesPayloadAlphabet` rule 3 (zero-space minified code/JSON/URL branch), requiring at least 3 of 4 128-byte quarters to each carry `>= 12.5%` lowercase letters and `>= 3.125%` low-ASCII delimiters. Row-clustered BF16 AdaLN cross-attention weights now `PASS` with 0 leads, while real minified JS, Python, JSON, URLs, and shell payloads (including those with a 128-byte pure-identifier quarter), Base64, hex, spaced cleartext, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
