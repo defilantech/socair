@@ -730,15 +730,18 @@ func matchesPayloadAlphabet(w []byte, ent float64) bool {
 		return true
 	}
 	// Minified zero-space code, JSON, or URL list: >= 20% lowercase,
-	// >= 10% low-ASCII code/data delimiters (0x22..0x3e), >= 6% core code
-	// punctuation in 0x22..0x2f ('(', ')', '.', ',', '"', '\'', '/'), and
-	// core punctuation at least 3x non-delimiter low-ASCII symbols
+	// lowercase letters outnumbering digits (rejecting digit-dominated BF16
+	// AdaLN modulation mantissa soups in u32-low-byte where 50%+ of bytes
+	// fall in '0'..'9'; pure hex and Base64 are already handled by rules 1
+	// and 2), >= 10% low-ASCII code/data delimiters (0x22..0x3e), >= 6% core
+	// code punctuation in 0x22..0x2f ('(', ')', '.', ',', '"', '\'', '/'),
+	// and core punctuation at least 3x non-delimiter low-ASCII symbols
 	// ('!', '#', '$', '%', '&', '*'). Real minified JS/Python/JSON/URL/shell
 	// payloads carry 15-40% low-ASCII delimiters and 10-33% core punctuation,
 	// whereas narrow-band F8_E4M3 MoE expert weight_scale tensors clustered
 	// in 0x64..0x75 ('d'..'u') with low-scale dips into 0x22..0x39 hit
 	// low-ASCII symbols nearly uniformly with < 10% delimiter density.
-	if lower*5 >= n && lowSyntax*10 >= n && coreSyntax*100 >= n*6 && coreSyntax >= lowNoise*3 {
+	if lower*5 >= n && lower > digit && lowSyntax*10 >= n && coreSyntax*100 >= n*6 && coreSyntax >= lowNoise*3 {
 		return true
 	}
 	return false
