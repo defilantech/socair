@@ -15,7 +15,7 @@ version has no leading `v`, and the tag has one.
 
 <!-- x-release-please-start-version -->
 ```
-V=0.1.2
+V=0.1.3
 curl -LO https://github.com/defilantech/socair/releases/download/v$V/socair_${V}_linux_amd64
 curl -LO https://github.com/defilantech/socair/releases/download/v$V/SHA256SUMS
 ```
@@ -154,7 +154,7 @@ On Windows (PowerShell), verify checksum and provenance the same way:
 
 <!-- x-release-please-start-version -->
 ```powershell
-$V = "0.1.2"
+$V = "0.1.3"
 (Get-FileHash "socair_${V}_windows_amd64.exe" -Algorithm SHA256).Hash.ToLower()
 gh attestation verify "socair_${V}_windows_amd64.exe" --repo defilantech/socair `
   --signer-workflow defilantech/socair/.github/workflows/release.yml

@@ -7,6 +7,18 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.3](https://github.com/defilantech/socair/compare/v0.1.2...v0.1.3) (2027-01-01)
+
+
+### Features
+
+* **tokenizer:** inspect tokenizer files in Diffusers and multimodal subdirectories ([#448](https://github.com/defilantech/socair/issues/448)) ([#450](https://github.com/defilantech/socair/issues/450)) ([9823691](https://github.com/defilantech/socair/commit/982369197218e168ada6d22db47f7330404b85b9))
+
+
+### Fixes
+
+* **inventory:** calibrate weight-printable-run for digit-heavy BF16 adaln_modulation_mlp low-byte runs ([#449](https://github.com/defilantech/socair/issues/449)) ([#451](https://github.com/defilantech/socair/issues/451)) ([594b6d8](https://github.com/defilantech/socair/commit/594b6d857526b2dddbe2b8616df7b7becc90aa3b))
+
 ## [0.1.2](https://github.com/defilantech/socair/compare/v0.1.1...v0.1.2) (2026-12-31)
 
 
