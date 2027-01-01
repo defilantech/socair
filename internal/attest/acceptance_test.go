@@ -89,10 +89,14 @@ func TestAcceptRefuses(t *testing.T) {
 			_, err := Accept(&f, acc, "x", expires, "", at)
 			return err
 		},
-		"a LEAD": func() error {
+		"a LEAD with no NOT_TESTED": func() error {
 			f := *v
 			f.Document.Checks = append([]report.CheckResult{}, v.Document.Checks...)
-			f.Document.Checks[0].Status = report.StatusLead
+			for i := range f.Document.Checks {
+				if f.Document.Checks[i].Status == report.StatusNotTested {
+					f.Document.Checks[i].Status = report.StatusLead
+				}
+			}
 			_, err := Accept(&f, acc, "x", expires, "", at)
 			return err
 		},
@@ -209,5 +213,97 @@ func TestReissueIsAdmittedBySocairVerifyV010(t *testing.T) {
 	}
 	if _, err := (verify.Policy{Keys: ring}).Admit(env, d.Artifact.SHA256); err == nil {
 		t.Fatal("without allowConditions the gate must refuse a conditional attestation")
+	}
+}
+
+// TestAcceptAndReviewCombinedWithConditionalWith covers a withheld report
+// carrying both a NOT_TESTED row and a LEAD row (#455). Accept signs only the
+// NOT_TESTED surfaces; Conditional (acceptance-only) and ConditionalWith
+// without a LEAD review still refuse; ConditionalWith with both a signed
+// acceptance and a signed LEAD review from distinct keys succeeds and passes
+// full verification.
+func TestAcceptAndReviewCombinedWithConditionalWith(t *testing.T) {
+	v, op, opRing := reviewed(t)
+	// Add a LEAD row alongside the existing NOT_TESTED row and re-sign as withheld.
+	doc := v.Document
+	doc.Checks = append(append([]report.CheckResult{}, doc.Checks...), report.CheckResult{
+		Name:   "Remote code",
+		Status: report.StatusLead,
+		Notes:  "modeling.py imported via auto_map",
+	})
+	doc.BoundedStatement = report.BoundedStatementOf(&doc)
+	doc.Verification.DocumentHash, doc.Header.DocumentHash = "", ""
+	doc.Verification.SignerKeyID, doc.Header.SignerKeyID = "", ""
+	env, err := Sign(doc, op)
+	if err != nil {
+		t.Fatalf("Sign withheld with LEAD+NOT_TESTED: %v", err)
+	}
+	vBoth, err := Verify(env, opRing)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+
+	acc, accRing, _ := newKey(t)
+	rev, revRing, _ := newKey(t)
+
+	// 1. Accept signs only the NOT_TESTED rows on a report that also has a LEAD.
+	rawAcc, err := Accept(vBoth, acc, "Jane Doe, CISO", expires, "tiktoken tokenizer", at)
+	if err != nil {
+		t.Fatalf("Accept on LEAD+NOT_TESTED report failed: %v", err)
+	}
+	parsedAcc, err := acceptance.Parse(rawAcc)
+	if err != nil {
+		t.Fatalf("acceptance.Parse: %v", err)
+	}
+	for _, s := range parsedAcc.AcceptedSurfaces {
+		if s == "Remote code" {
+			t.Fatalf("Accept must never include LEAD rows in AcceptedSurfaces: %v", parsedAcc.AcceptedSurfaces)
+		}
+	}
+
+	// 2. Acceptance alone still cannot clear a LEAD row (both Conditional and ConditionalWith).
+	if _, err := Conditional(vBoth, rawAcc, accRing, at); err == nil {
+		t.Fatal("Conditional must refuse a report with a LEAD row")
+	}
+	if _, err := ConditionalWith(vBoth, rawAcc, accRing, nil, nil, at); err == nil {
+		t.Fatal("ConditionalWith without --review must refuse a report with a LEAD row")
+	}
+
+	// 3. ReviewLeads signs the LEAD row, and a review alone still cannot clear NOT_TESTED.
+	rawRev, err := ReviewLeads(vBoth, rev, "Alex Reviewer", expires, "Audited modeling.py AST: clean", nil, at)
+	if err != nil {
+		t.Fatalf("ReviewLeads: %v", err)
+	}
+	if _, err := ConditionalWith(vBoth, nil, nil, rawRev, revRing, at); err == nil {
+		t.Fatal("ConditionalWith without --acceptance must refuse a report with NOT_TESTED rows")
+	}
+
+	// 4. Same key for acceptor and reviewer is refused.
+	rawRevSameKey, err := ReviewLeads(vBoth, acc, "Same Key", expires, "Audited modeling.py AST: clean", nil, at)
+	if err != nil {
+		t.Fatalf("ReviewLeads same key: %v", err)
+	}
+	if _, err := ConditionalWith(vBoth, rawAcc, accRing, rawRevSameKey, accRing, at); err == nil {
+		t.Fatal("ConditionalWith must refuse when acceptor and reviewer keys are identical")
+	}
+
+	// 5. Distinct acceptor + reviewer keys succeed and verify cleanly.
+	condDoc, err := ConditionalWith(vBoth, rawAcc, accRing, rawRev, revRing, at)
+	if err != nil {
+		t.Fatalf("ConditionalWith combined: %v", err)
+	}
+	condEnv, err := Sign(condDoc, op)
+	if err != nil {
+		t.Fatalf("Sign combined conditional: %v", err)
+	}
+	condV, err := Verify(condEnv, opRing)
+	if err != nil {
+		t.Fatalf("Verify combined conditional: %v", err)
+	}
+	if _, err := VerifyAcceptance(condV, accRing, at); err != nil {
+		t.Fatalf("VerifyAcceptance: %v", err)
+	}
+	if _, err := VerifyLeadReview(condV, revRing, at); err != nil {
+		t.Fatalf("VerifyLeadReview: %v", err)
 	}
 }

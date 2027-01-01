@@ -83,9 +83,16 @@ func acceptCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	hasLeads := false
+	for _, c := range v.Document.Checks {
+		if c.Status == report.StatusLead {
+			hasLeads = true
+			break
+		}
+	}
 	fmt.Printf("%s accepted %d untested surface(s) of %s until %s, with key %s\n  %s\n  %s\nthe operator re-issues it with their key:\n  %s\n",
 		by, len(a.AcceptedSurfaces), v.Document.Header.DocumentID, expires.UTC().Format(time.RFC3339), attest.ShortID(k.ID),
-		report.RowNames(a.AcceptedSurfaces), out, reissueHint(fs, keyPath, in, out))
+		report.RowNames(a.AcceptedSurfaces), out, reissueHint(fs, keyPath, in, out, hasLeads))
 	return nil
 }
 
@@ -94,8 +101,11 @@ func acceptCmd(args []string) error {
 // the store or the trusted keys, and for trusted keys the acceptor's public
 // key beside their private one, so it runs as printed once the operator puts
 // in their key. Placeholders carry no shell metacharacters.
-func reissueHint(fs *flagSet, keyPath, in, out string) string {
+func reissueHint(fs *flagSet, keyPath, in, out string, hasLeads bool) string {
 	cmd := "socair sign --key OPERATOR_KEY --attestation " + shellQuote(in) + " --acceptance " + shellQuote(out)
+	if hasLeads {
+		cmd += " --review REVIEW_DSSE"
+	}
 	if t := fs.val("trusted"); t == "" || t == "true" {
 		return cmd + " --store " + shellQuote(fs.val("store"))
 	}
@@ -105,7 +115,11 @@ func reissueHint(fs *flagSet, keyPath, in, out string) string {
 			acceptors = base + ".pub"
 		}
 	}
-	return cmd + " --trusted " + shellQuote(fs.val("trusted")) + " --acceptors " + shellQuote(acceptors)
+	cmd += " --trusted " + shellQuote(fs.val("trusted")) + " --acceptors " + shellQuote(acceptors)
+	if hasLeads {
+		cmd += " --reviewers REVIEWER_PUB"
+	}
+	return cmd
 }
 
 // shellQuote quotes p for a POSIX shell when it holds anything but plain path
