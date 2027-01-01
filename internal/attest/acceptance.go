@@ -25,19 +25,22 @@ func gaps(d report.Document) (names []string, ok bool) {
 	return names, true
 }
 
-// Accept signs the acceptor's acceptance of a reviewed report: a verified
-// attestation that is withheld only for untested surfaces. It accepts exactly
-// those surfaces, until expires, which may not outlast the report's re-scan
-// date. The acceptor's key must not be the key that signed the report: the
-// operator does not accept their own gaps.
+// Accept signs the acceptor's acceptance of a reviewed report's untested
+// surfaces: a verified withheld attestation with no FAIL rows. It accepts
+// exactly the NOT_TESTED surfaces, until expires, which may not outlast the
+// report's re-scan date. If the report also carries LEAD rows, the acceptance
+// covers only the NOT_TESTED surfaces and ConditionalWith still requires a
+// separate signed internal LEAD review from a distinct reviewer key. The
+// acceptor's key must not be the key that signed the report: the operator does
+// not accept their own gaps.
 func Accept(reviewed *Verified, k *PrivateKey, by string, expires time.Time, rationale string, now time.Time) ([]byte, error) {
 	d := reviewed.Document
 	if d.PromotionAuthorization.State != report.StateWithheld {
 		return nil, fmt.Errorf("the report is %s; only a withheld report is accepted", d.PromotionAuthorization.State)
 	}
-	surfaces, ok := gaps(d)
+	_, surfaces, ok := leadsAndGaps(d)
 	if !ok {
-		return nil, errors.New("the report has a FAIL or LEAD, which no acceptance clears; it needs a person's review outside Socair")
+		return nil, errors.New("the report has a FAIL row, which no acceptance clears; fix the artifact or the rule")
 	}
 	if len(surfaces) == 0 {
 		return nil, errors.New("the report has no NOT_TESTED rows to accept")
