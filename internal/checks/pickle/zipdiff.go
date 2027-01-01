@@ -73,6 +73,100 @@ func findZipEOCD(f io.ReaderAt, size int64) (int64, [22]byte, bool) {
 	return 0, zero, false
 }
 
+type zipLayout struct {
+	eocdOff       int64
+	dirEnd        int64
+	cdEntries     uint64
+	cdSize        uint64
+	cdDeclaredOff uint64
+	actualCDStart int64
+	baseOffset    int64
+	boundsErr     bool
+}
+
+// resolveZipLayout locates the ZIP EOCD and, when a ZIP64 Locator sits
+// immediately before it, resolves the ZIP64 EOCD record (even when the 32-bit
+// EOCD fields are not saturated, as PyTorch's torch.save emits for archives
+// under 4 GiB, #453). It computes actualCDStart and any polyglot prefix
+// baseOffset.
+func resolveZipLayout(f io.ReaderAt, size int64) (zipLayout, bool) {
+	eocdOff, eocd, ok := findZipEOCD(f, size)
+	if !ok {
+		return zipLayout{}, false
+	}
+	lay := zipLayout{
+		eocdOff:       eocdOff,
+		dirEnd:        eocdOff,
+		cdEntries:     uint64(binary.LittleEndian.Uint16(eocd[10:12])),
+		cdSize:        uint64(binary.LittleEndian.Uint32(eocd[12:16])),
+		cdDeclaredOff: uint64(binary.LittleEndian.Uint32(eocd[16:20])),
+	}
+
+	if eocdOff >= 20 {
+		var loc [20]byte
+		if _, err := f.ReadAt(loc[:], eocdOff-20); err == nil &&
+			binary.LittleEndian.Uint32(loc[0:4]) == zip64LocSig {
+			locOff := uint64(eocdOff - 20)
+			z64Off := binary.LittleEndian.Uint64(loc[8:16])
+			var z64 [56]byte
+			z64Actual := int64(-1)
+			if z64Off+56 <= locOff {
+				if _, err := f.ReadAt(z64[:], int64(z64Off)); err == nil &&
+					binary.LittleEndian.Uint32(z64[0:4]) == zip64EOCDSig {
+					recSize := binary.LittleEndian.Uint64(z64[4:12])
+					if recSize >= 44 && recSize <= locOff-12 && z64Off+12+recSize == locOff {
+						z64Actual = int64(z64Off)
+					}
+				}
+			}
+			// For a polyglot-prefixed ZIP64 archive, loc's relative offset
+			// z64Off is shifted by the prefix, while the 56-byte ZIP64 EOCD
+			// still sits directly before the 20-byte Locator at eocdOff-76.
+			if z64Actual < 0 && eocdOff >= 76 {
+				if _, err := f.ReadAt(z64[:], eocdOff-76); err == nil &&
+					binary.LittleEndian.Uint32(z64[0:4]) == zip64EOCDSig &&
+					binary.LittleEndian.Uint64(z64[4:12]) == 44 {
+					z64Actual = eocdOff - 76
+				}
+			}
+			if z64Actual >= 0 {
+				lay.cdEntries = binary.LittleEndian.Uint64(z64[32:40])
+				lay.cdSize = binary.LittleEndian.Uint64(z64[40:48])
+				lay.cdDeclaredOff = binary.LittleEndian.Uint64(z64[48:56])
+				lay.dirEnd = z64Actual
+			}
+		}
+	}
+
+	if lay.cdSize <= uint64(lay.dirEnd) {
+		lay.actualCDStart = lay.dirEnd - int64(lay.cdSize)
+		if lay.actualCDStart < 0 || uint64(lay.actualCDStart) < lay.cdDeclaredOff {
+			lay.boundsErr = true
+		} else {
+			lay.baseOffset = lay.actualCDStart - int64(lay.cdDeclaredOff)
+		}
+	}
+	return lay, true
+}
+
+// openZipReader opens f with archive/zip, falling back to a SectionReader
+// starting at the resolved polyglot prefix when Go's archive/zip cannot open
+// a prepended ZIP64 archive directly (archive/zip does not shift the ZIP64
+// Locator's relative offset by a polyglot prefix).
+func openZipReader(f io.ReaderAt, size int64) (*zip.Reader, error) {
+	zr, err := zip.NewReader(f, size)
+	if err == nil {
+		return zr, nil
+	}
+	lay, ok := resolveZipLayout(f, size)
+	if ok && !lay.boundsErr && lay.baseOffset > 0 && lay.baseOffset < size {
+		if zr2, err2 := zip.NewReader(io.NewSectionReader(f, lay.baseOffset, size-lay.baseOffset), size-lay.baseOffset); err2 == nil {
+			return zr2, nil
+		}
+	}
+	return nil, err
+}
+
 // hasZipEOCD reports whether f ends with a valid ZIP End of Central Directory
 // record and opens with archive/zip. This catches polyglot ZIP archives with
 // prepended bytes before PK\x03\x04, which Python's zipfile and torch.load
@@ -81,7 +175,7 @@ func hasZipEOCD(f io.ReaderAt, size int64) bool {
 	if _, _, ok := findZipEOCD(f, size); !ok {
 		return false
 	}
-	zr, err := zip.NewReader(f, size)
+	zr, err := openZipReader(f, size)
 	return err == nil && len(zr.File) > 0
 }
 
@@ -91,46 +185,21 @@ func hasZipEOCD(f io.ReaderAt, size int64) bool {
 //   - Local File Header vs. Central Directory filename or offset mismatch -> FAIL
 //   - duplicate Central Directory member names with differing content/offsets -> FAIL
 func checkZipDifferentials(f io.ReaderAt, size int64, s *scan) {
-	eocdOff, eocd, ok := findZipEOCD(f, size)
+	lay, ok := resolveZipLayout(f, size)
 	if !ok {
 		return
 	}
-	cdEntries := uint64(binary.LittleEndian.Uint16(eocd[10:12]))
-	cdSize := uint64(binary.LittleEndian.Uint32(eocd[12:16]))
-	cdDeclaredOff := uint64(binary.LittleEndian.Uint32(eocd[16:20]))
-	dirEnd := eocdOff
-
-	// Resolve ZIP64 EOCD when any standard field is saturated.
-	if cdEntries == 0xffff || cdSize == 0xffffffff || cdDeclaredOff == 0xffffffff {
-		if eocdOff >= 20 {
-			var loc [20]byte
-			if _, err := f.ReadAt(loc[:], eocdOff-20); err == nil &&
-				binary.LittleEndian.Uint32(loc[0:4]) == zip64LocSig {
-				z64Off := binary.LittleEndian.Uint64(loc[8:16])
-				if z64Off+56 <= uint64(eocdOff) {
-					var z64 [56]byte
-					if _, err := f.ReadAt(z64[:], int64(z64Off)); err == nil &&
-						binary.LittleEndian.Uint32(z64[0:4]) == zip64EOCDSig {
-						cdEntries = binary.LittleEndian.Uint64(z64[32:40])
-						cdSize = binary.LittleEndian.Uint64(z64[40:48])
-						cdDeclaredOff = binary.LittleEndian.Uint64(z64[48:56])
-						dirEnd = int64(z64Off)
-					}
-				}
-			}
-		}
-	}
-
-	if cdEntries > maxEntries || cdSize > uint64(dirEnd) {
+	if lay.cdEntries > maxEntries || lay.cdSize > uint64(lay.dirEnd) {
 		return
 	}
-	actualCDStart := dirEnd - int64(cdSize)
-	if actualCDStart < 0 || uint64(actualCDStart) < cdDeclaredOff {
+	if lay.boundsErr {
 		s.finding(checks.Fail, "pickle-zip-differential", "central directory",
 			"ZIP central directory offset exceeds archive bounds (nullifAI differential)")
 		return
 	}
-	baseOffset := actualCDStart - int64(cdDeclaredOff)
+	actualCDStart := lay.actualCDStart
+	baseOffset := lay.baseOffset
+	cdSize := lay.cdSize
 	if baseOffset > 0 {
 		s.finding(checks.Lead, "pickle-archive-differential",
 			fmt.Sprintf("zip prefix (%d bytes)", baseOffset),

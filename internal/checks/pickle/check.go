@@ -22,7 +22,6 @@ package pickle
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"errors"
@@ -358,7 +357,7 @@ func isTar(head []byte) bool {
 // bytes are not misread. The grammar then checks the archive as its loader
 // reads it.
 func scanZip(f *os.File, size int64, s *scan) {
-	zr, err := zip.NewReader(f, size)
+	zr, err := openZipReader(f, size)
 	if err != nil {
 		s.unreadable = append(s.unreadable, "zip: "+err.Error())
 		return
