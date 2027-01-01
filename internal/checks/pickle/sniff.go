@@ -124,7 +124,7 @@ func walksAsPickle(r io.Reader) bool {
 // TorchScript archive. A zip it cannot open is not claimed here; the
 // inventory already names every archive it finds.
 func zipHoldsPickle(f *os.File, size int64) bool {
-	zr, err := zip.NewReader(f, size)
+	zr, err := openZipReader(f, size)
 	if err != nil || len(zr.File) > maxEntries || isTorchScript(zr) {
 		return false
 	}

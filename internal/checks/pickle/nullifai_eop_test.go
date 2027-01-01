@@ -227,6 +227,97 @@ func TestNullifAIArchiveDifferentials(t *testing.T) {
 			t.Fatalf("canonical torch zip status = %s (%s), want PASS", r.Status, r.Notes)
 		}
 	})
+
+	// 6. Non-saturated ZIP64 EOCD + Locator written by torch.save for archives
+	// under 4 GiB (#453): EOCD keeps exact 32-bit values (not 0xFFFF/0xFFFFFFFF)
+	// while a 56-byte ZIP64 EOCD and 20-byte ZIP64 Locator precede it.
+	// Falsification: checking zip64LocSig only on saturated EOCD fields shifts
+	// actualCDStart 76 bytes late into the ZIP64 EOCD and FAILs with
+	// "corrupt ZIP central directory header signature".
+	t.Run("non-saturated ZIP64 torch.save checkpoint passes (#453)", func(t *testing.T) {
+		z := withNonSaturatedZip64(t, torchZip(t, stateDict(), map[string][]byte{"0": floats(4)}))
+		r := Inspect(writeFixture(t, "dav.pth", z))
+		if r.Status != checks.Pass {
+			t.Fatalf("non-saturated ZIP64 torch zip status = %s findings=%+v (%s), want PASS", r.Status, r.Findings, r.Notes)
+		}
+	})
+
+	// 7. Polyglot-prefixed non-saturated ZIP64 checkpoint must still LEAD with
+	// pickle-archive-differential and still catch LFH vs CD mismatches.
+	t.Run("polyglot-prefixed non-saturated ZIP64 flags LEAD (#453)", func(t *testing.T) {
+		z := withNonSaturatedZip64(t, torchZip(t, stateDict(), map[string][]byte{"0": floats(4)}))
+		polyglot := append([]byte("PREFIX-BEFORE-ZIP64\x00"), z...)
+		r := Inspect(writeFixture(t, "polyglot_zip64.pth", polyglot))
+		if r.Status != checks.Lead {
+			t.Fatalf("polyglot ZIP64 status = %s findings=%+v (%s), want LEAD", r.Status, r.Findings, r.Notes)
+		}
+		if !hasPattern(r, "pickle-archive-differential") {
+			t.Fatalf("findings = %+v, want pickle-archive-differential", r.Findings)
+		}
+		if hasPattern(r, "pickle-zip-differential") {
+			t.Fatalf("unexpected corrupt CD finding on valid polyglot ZIP64: %+v", r.Findings)
+		}
+	})
+
+	// 8. LFH vs CD filename mismatch inside a non-saturated ZIP64 checkpoint
+	// must still hard-FAIL as pickle-zip-differential.
+	t.Run("non-saturated ZIP64 LFH mismatch still FAILs (#453)", func(t *testing.T) {
+		z := withNonSaturatedZip64(t, torchZip(t, stateDict(), map[string][]byte{"0": floats(4)}))
+		needle := []byte("archive/data.pkl")
+		idx := bytes.Index(z, needle)
+		if idx < 0 {
+			t.Fatalf("could not locate %q in LFH", needle)
+		}
+		copy(z[idx:idx+len(needle)], []byte("archive/evil.bin"))
+		r := Inspect(writeFixture(t, "lfh_mismatch_zip64.pth", z))
+		if r.Status != checks.Fail {
+			t.Fatalf("status = %s (%s), want FAIL", r.Status, r.Notes)
+		}
+		if !hasPattern(r, "pickle-zip-differential") {
+			t.Fatalf("findings = %+v, want pickle-zip-differential", r.Findings)
+		}
+	})
+}
+
+// withNonSaturatedZip64 inserts a 56-byte ZIP64 EOCD record and 20-byte ZIP64
+// EOCD Locator directly before a standard ZIP's 22-byte EOCD without saturating
+// the standard EOCD's 16/32-bit fields, matching what PyTorch's
+// torch.save / C++ miniz writer emits for checkpoints under 4 GiB.
+func withNonSaturatedZip64(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	if len(raw) < 22 {
+		t.Fatal("zip too short")
+	}
+	eocdOff := len(raw) - 22
+	if binary.LittleEndian.Uint32(raw[eocdOff:eocdOff+4]) != zipEOCDSig {
+		t.Fatal("missing EOCD at tail of fixture")
+	}
+	eocd := raw[eocdOff:]
+	entries := uint64(binary.LittleEndian.Uint16(eocd[10:12]))
+	cdSize := uint64(binary.LittleEndian.Uint32(eocd[12:16]))
+	cdOff := uint64(binary.LittleEndian.Uint32(eocd[16:20]))
+
+	var z64 [56]byte
+	binary.LittleEndian.PutUint32(z64[0:4], zip64EOCDSig)
+	binary.LittleEndian.PutUint64(z64[4:12], 44) // size of remaining record
+	binary.LittleEndian.PutUint16(z64[12:14], 45)
+	binary.LittleEndian.PutUint16(z64[14:16], 45)
+	binary.LittleEndian.PutUint64(z64[24:32], entries)
+	binary.LittleEndian.PutUint64(z64[32:40], entries)
+	binary.LittleEndian.PutUint64(z64[40:48], cdSize)
+	binary.LittleEndian.PutUint64(z64[48:56], cdOff)
+
+	var loc [20]byte
+	binary.LittleEndian.PutUint32(loc[0:4], zip64LocSig)
+	binary.LittleEndian.PutUint64(loc[8:16], uint64(eocdOff))
+	binary.LittleEndian.PutUint32(loc[16:20], 1)
+
+	out := make([]byte, 0, len(raw)+len(z64)+len(loc))
+	out = append(out, raw[:eocdOff]...)
+	out = append(out, z64[:]...)
+	out = append(out, loc[:]...)
+	out = append(out, eocd...)
+	return out
 }
 
 // Sanity test for parseZip64Extra helper.

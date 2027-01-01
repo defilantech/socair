@@ -2352,6 +2352,12 @@ Scanning `circlestone-labs/Anima` (all 11 BF16 DiT checkpoints derived from `nvi
 
 `tier1/0.36` (#449) requires `lower > digit` in `matchesPayloadAlphabet` rule 3 (zero-space minified code/JSON/URL branch), cleanly rejecting digit-dominated BF16 low-byte mantissa runs while preserving all minified JS/Python/JSON/URL/shell payloads (pure hex and Base64 remain handled by rules 1 and 2) and all `weight-embedded-payload` hard `FAIL` checks.
 
+## Non-saturated ZIP64 EOCD records in `torch.save` checkpoints (2027-01-01, check set tier1/0.37)
+
+Scanning `MiniMaxAI/MiniMax-Music3` (`dav.pth`, 491,817,450 bytes, 232 entries) on `tier1/0.36` produced a false-positive `pickle-zip-differential` hard `FAIL` ("corrupt ZIP central directory header signature") even though Python `zipfile` and Go `archive/zip` both opened the checkpoint cleanly and all pickle opcodes conformed to the tensors-only grammar. Raw tail inspection showed PyTorch's `torch.save` wrote a 56-byte ZIP64 EOCD (`0x06064b50` at `-98`) and 20-byte ZIP64 Locator (`0x07064b50` at `-42`) immediately before the 22-byte EOCD (`0x06054b50` at `-22`) without saturating the 32-bit EOCD fields (`entries=232`, `cdSize=18116`, `cdOffset=491799236`). Because `zipdiff.go` previously resolved ZIP64 only when an EOCD field was saturated (`0xFFFF` / `0xFFFFFFFF`), `actualCDStart` landed 76 bytes late inside the ZIP64 EOCD.
+
+`tier1/0.37` (#453) resolves ZIP64 whenever a valid ZIP64 Locator precedes the EOCD (validating the ZIP64 EOCD record size against `eocdOff - 20` and keeping a `eocdOff - 76` fallback plus `SectionReader` opening for polyglot-prefixed ZIP64 archives). Non-saturated ZIP64 `torch.save` checkpoints now `PASS`, while polyglot-prefixed ZIP64 archives still `LEAD` (`pickle-archive-differential`) and LFH vs. CD filename mismatches inside ZIP64 checkpoints still hard-`FAIL` (`pickle-zip-differential`).
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
