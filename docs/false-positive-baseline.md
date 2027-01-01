@@ -2346,6 +2346,12 @@ Scanning five real multi-component Diffusers/multimodal repositories (`ACE-Music
 
 `tier1/0.35` (#448) extends `tokenizer.InspectDir` to discover and inspect every component subdirectory holding `tokenizer.json`, `tekken.json`, or `tokenizer.model` when the repository root holds none, merging multiple subdirectories with `checks.Merge`. Verified across all existing root-tokenizer tests, multi-subdir Diffusers controls, poisoned subdirectory normalizers and out-of-range sibling configs, and `.tiktoken`-only repositories (which remain `NOT_TESTED`): **0 false positives**.
 
+## Digit-heavy `BF16` AdaLN modulation `u32-low-byte` calibration (2027-01-01, check set tier1/0.36)
+
+Scanning `circlestone-labs/Anima` (all 11 BF16 DiT checkpoints derived from `nvidia/Cosmos-Predict2-2B-Text2Image`) surfaced 2 `weight-printable-run` leads per checkpoint in `model.diffusion_model.blocks.1.adaln_modulation_mlp.1.weight` (`BF16`, `[256, 2048]`): `u16-low-byte` (`data+142629420`, `lowsyn=8.8%`, already cleared by `tier1/0.34`) and `u32-low-byte` (`data+142628312`, 582 bytes with `ws=0`, 56.6% digits in `'0'..'9'`, 22.9% lowercase, 14.6% punctuation).
+
+`tier1/0.36` (#449) requires `lower > digit` in `matchesPayloadAlphabet` rule 3 (zero-space minified code/JSON/URL branch), cleanly rejecting digit-dominated BF16 low-byte mantissa runs while preserving all minified JS/Python/JSON/URL/shell payloads (pure hex and Base64 remain handled by rules 1 and 2) and all `weight-embedded-payload` hard `FAIL` checks.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the

@@ -451,4 +451,40 @@ func TestCleanNumericTensorsNotFlaggedAsPrintableRun(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("digit-heavy BF16 adaln_modulation_mlp u32-low-byte mantissa soup PASS (#449)", func(t *testing.T) {
+		// Models circlestone-labs/Anima (Cosmos-Predict2-2B DiT)
+		// model.diffusion_model.blocks.1.adaln_modulation_mlp.1.weight (BF16):
+		// u32-low-byte lands ~56% in '0'..'9', ~23% in 'a'..'z', ~14% in
+		// '().,'\''/:;<>=' with 0 whitespace and ~0 uppercase.
+		rng := rand.New(rand.NewSource(449))
+		digits := "0123456789"
+		lowers := "abcdefghijklmnopqrstuvwxyz"
+		puncts := "().,'\"/:;<>="
+		data := make([]byte, 8192)
+		for i := 0; i < 600; i++ {
+			var b byte
+			p := rng.Intn(100)
+			switch {
+			case p < 56:
+				b = digits[rng.Intn(len(digits))]
+			case p < 79:
+				b = lowers[rng.Intn(len(lowers))]
+			case p < 93:
+				b = puncts[rng.Intn(len(puncts))]
+			default:
+				b = byte('+' + rng.Intn(4))
+			}
+			// Place on mod-4 lane 0 (u32-low-byte) with non-printable BF16 high bytes.
+			data[256+i*4] = b
+			data[256+i*4+1] = 0xbd
+			data[256+i*4+2] = 0x80
+			data[256+i*4+3] = 0x3b
+		}
+		p := writeSafetensorsWithData(t, data)
+		r := Inspect(p, Options{ArtifactOnly: true, ScanWeights: true})
+		if r.Status != checks.Pass {
+			t.Fatalf("digit-heavy BF16 AdaLN mantissa soup flagged: status %s findings %+v (%s)", r.Status, r.Findings, r.Notes)
+		}
+	})
 }
