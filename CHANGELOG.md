@@ -7,6 +7,16 @@ notes, install and verification commands, and the assets.
 From 0.1.0-rc.5 on, release-please writes each entry from the conventional
 titles of the pull requests merged since the last release (docs/releasing.md).
 
+## [0.1.4](https://github.com/defilantech/socair/compare/v0.1.3...v0.1.4) (2027-01-02)
+
+
+### Fixes
+
+* **attest:** allow socair accept on withheld reports with LEAD rows ([#455](https://github.com/defilantech/socair/issues/455)) ([#456](https://github.com/defilantech/socair/issues/456)) ([e296228](https://github.com/defilantech/socair/commit/e296228d70d4e4778c222f4338d2b2c8bbcd423a))
+* **inventory:** require interleaved subwindow letter/delimiter density in zero-space weight-printable-run ([#454](https://github.com/defilantech/socair/issues/454)) ([#459](https://github.com/defilantech/socair/issues/459)) ([644af6a](https://github.com/defilantech/socair/commit/644af6a1a32bc3091c703795052750858e6d187e))
+* **pickle:** handle non-saturated ZIP64 EOCD + Locator written by torch.save ([#453](https://github.com/defilantech/socair/issues/453)) ([#457](https://github.com/defilantech/socair/issues/457)) ([8d078b4](https://github.com/defilantech/socair/commit/8d078b4ebcadf7a241bde88ed5d7e67d0afd795c))
+* **tokenizer:** grade unmaterialized additional_special_tokens as NOT_TESTED with LEAD text checks ([#460](https://github.com/defilantech/socair/issues/460)) ([#461](https://github.com/defilantech/socair/issues/461)) ([73f95dd](https://github.com/defilantech/socair/commit/73f95dd3ffcb2e6cf8293bc2a7fd659bc55d7a6b))
+
 ## [0.1.3](https://github.com/defilantech/socair/compare/v0.1.2...v0.1.3) (2027-01-01)
 
 
