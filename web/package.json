@@ -18,7 +18,7 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"devDependencies": {
-		"@fontsource/archivo": "^5.3.1",
+		"@fontsource/archivo": "^6.0.2",
 		"@fontsource/jetbrains-mono": "^5.3.1",
 		"@sveltejs/adapter-static": "^4.0.2",
 		"@sveltejs/kit": "^3.7.0",
