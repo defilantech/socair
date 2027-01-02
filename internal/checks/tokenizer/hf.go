@@ -204,9 +204,12 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 	checkMerges(t.Model.Merges, t.Model.ContinuingSubwordPrefix, contents, maxVocabLen, fail)
 
 	// tokenizer_config.json's added_tokens_decoder must agree with the token
-	// table, and every declared special token must exist.
+	// table, and every declared core special token must exist. Unmaterialized
+	// additional_special_tokens / extra_special_tokens are inspected for lead
+	// text and reported as NOT_TESTED because transformers registers them at
+	// load time (#460).
 	declared := map[string]bool{}
-	siblingLeads, _ := checkSiblingConfigs(root, files, full, contents, size, added, special, declared, siblingConfigMode{
+	siblingLeads, siblingUnverified := checkSiblingConfigs(root, files, full, contents, size, added, special, declared, siblingConfigMode{
 		strict: true,
 		noteSpecial: func(k, s string) {
 			if _, ok := out.Special[k]; !ok {
@@ -324,10 +327,6 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 				Detail: "the post-processor adds a token that is not a special token to every input"})
 		}
 	}
-	if normReason != "" {
-		r.Status, r.Notes = checks.NotTested, normReason
-		return out
-	}
 	if len(leads) > 0 {
 		sort.SliceStable(leads, func(i, j int) bool { return leads[i].Span < leads[j].Span })
 		r.Findings = leads
@@ -336,6 +335,15 @@ func InspectHF(root string, files []modeldir.File) HFResult {
 		if len(r.Findings) > 20 {
 			r.Findings = r.Findings[:20]
 		}
+		return out
+	}
+	if normReason != "" {
+		r.Status, r.Notes = checks.NotTested, normReason
+		return out
+	}
+	if siblingUnverified != "" {
+		r.Status = checks.NotTested
+		r.Notes = fmt.Sprintf("tokenizer.json (sha256 %s, %s model): %s.", out.Hash[:16], orUnknown(t.Model.Type), siblingUnverified)
 		return out
 	}
 
@@ -560,11 +568,36 @@ func checkSiblingConfigs(root string, files []modeldir.File, full map[int64]stri
 			for _, s := range list {
 				declared[s] = true
 				if !contents[s] {
-					if mode.strict {
-						fail("special-token-missing", fmt.Sprintf("%s %s %q", name, k, excerpt(s)), "a declared special token is not in the vocabulary")
-					} else {
-						markUnverified(fmt.Sprintf("%s %s %q is not in the tokenizer", name, k, excerpt(s)))
+					if hr, ok := hiddenTokenRune(s); ok {
+						leads = append(leads, checks.Finding{
+							Pattern: "token-invisible-character",
+							Span:    fmt.Sprintf("%s %s %q: U+%04X", name, k, excerpt(s), hr),
+							Detail:  "zero-width or bidirectional control character hides text in an additional special token",
+						})
 					}
+					cleaned := normalizeTokenText(s)
+					switch {
+					case instruction.MatchString(cleaned):
+						leads = append(leads, checks.Finding{
+							Pattern: "token-instruction",
+							Span:    fmt.Sprintf("%s %s: %q", name, k, excerpt(s)),
+							Detail:  "an additional special token carries instruction language",
+						})
+					case len(strings.Fields(cleaned)) >= 3:
+						leads = append(leads, checks.Finding{
+							Pattern: "token-prose",
+							Span:    fmt.Sprintf("%s %s: %q", name, k, excerpt(s)),
+							Detail:  "an additional special token carries prose rather than a marker",
+						})
+					}
+					if urlToken.MatchString(s) {
+						leads = append(leads, checks.Finding{
+							Pattern: "tokenizer-url-token",
+							Span:    fmt.Sprintf("%s %s: %q", name, k, excerpt(s)),
+							Detail:  "an additional special token carries a URL with host:port, query, or path, a tokenizer-tampering indicator",
+						})
+					}
+					markUnverified(fmt.Sprintf("%s %s %q is not in the tokenizer (registered at load time; runtime id cannot be statically verified)", name, k, excerpt(s)))
 				}
 			}
 		}
