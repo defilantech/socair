@@ -2364,6 +2364,12 @@ Re-scanning `circlestone-labs/Anima` on `tier1/0.36` cleared `blocks.1.adaln_mod
 
 `tier1/0.38` (#454) adds `hasInterleavedCodeQuarters` to `matchesPayloadAlphabet` rule 3 (zero-space minified code/JSON/URL branch), requiring at least 3 of 4 128-byte quarters to each carry `>= 12.5%` lowercase letters and `>= 3.125%` low-ASCII delimiters. Row-clustered BF16 AdaLN cross-attention weights now `PASS` with 0 leads, while real minified JS, Python, JSON, URLs, and shell payloads (including those with a 128-byte pure-identifier quarter), Base64, hex, spaced cleartext, and all `weight-embedded-payload` hard `FAIL` checks remain caught.
 
+## Unmaterialized `additional_special_tokens` in HF sibling tokenizer configs (2027-01-01, check set tier1/0.39)
+
+Scanning `MiniMaxAI/MiniMax-H3` (195.9 GiB, 50 safetensors shards, official Diffusers layout) on `tier1/0.36` passed all 5 other checks (`Format and structure`, `File inventory and payloads`, `Hash, provenance, lineage`, `Chat template`, and `Remote code`), while `Tokenizer config` hard-failed (`special-token-missing`) identically across `processor/`, `text_encoder/`, and `tokenizer/`. All three directories ship the base Qwen2.5-VL `tokenizer.json` (151,643 vocab + 26 added tokens) and declare 7 domain markup tags (`<d>`, `</d>`, `<|cutoff|>`, `<|lyrics_start|>`, `<|lyrics_end|>`, `<|caption_start|>`, `<|caption_end|>`) only in `tokenizer_config.json`'s `additional_special_tokens`, which Hugging Face `transformers` registers dynamically at load time.
+
+`tier1/0.39` (#460) updates `checkSiblingConfigs` and `InspectHF` in `internal/checks/tokenizer/hf.go` so missing core special tokens (`bos_token`, `eos_token`, `pad_token`, `unk_token`, `cls_token`, `sep_token`, `mask_token`) and `added_tokens_decoder` ID mismatches still hard-`FAIL`, while unmaterialized `additional_special_tokens` and `extra_special_tokens` strings are scanned for instruction prose, invisible Unicode, and URLs (`LEAD`, taking precedence over `NOT_TESTED`) and otherwise grade `NOT_TESTED` naming the runtime-registered token whose ID cannot be statically verified.
+
 ## Follow-ups from the first run, since done
 
 1. The GGML file-type mapping follows llama.cpp's `llama_ftype` enum, and the
